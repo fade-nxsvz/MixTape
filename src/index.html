@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: media: data: blob: https:; media-src 'self' app: media: blob:; connect-src 'self' app: media: data: blob:; style-src 'self' app: 'unsafe-inline'; script-src 'self' app: 'sha256-KA/zsLaTuvGhzsxWFGDiC7udS111oQdegymZtI7sWIM='; font-src 'self' app: data:">
+  <title>MixTape</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Home screen -->
+  <div id="home" class="screen">
+    <header class="home-top">
+      <div class="brand"><span class="brand-mark"></span>MixTape</div>
+      <div class="home-search-wrap"><input type="search" id="home-search" placeholder="Find a tape…  (just start typing)" spellcheck="false"></div>
+      <div class="home-top-right">
+        <span class="badge" id="home-ffmpeg"></span>
+        <button class="icon-btn" id="theme-btn-home" title="Theme"></button>
+        <button class="btn ghost" id="home-open" title="Open a .mixtape file from anywhere"></button>
+      </div>
+    </header>
+    <div class="home-body">
+      <aside class="new-tape">
+        <div class="nt-label">New tape</div>
+        <div class="tape-drop" id="tape-drop" tabindex="0">
+          <div class="td-reels"><span></span><span></span></div>
+          <div class="td-title">Drop a clip</div>
+          <div class="td-sub">New project at the clip's exact size and frame rate, with the clip already on the timeline. Or click to pick one.</div>
+        </div>
+        <div class="nt-label">Blank <span class="muted" id="nt-hint">Ctrl+N</span></div>
+        <div class="aspect-row" id="aspect-row"></div>
+        <div class="nt-label">Tools <span class="muted">work on a file, no project</span></div>
+        <div class="tool-row" id="tool-row"></div>
+        <div class="home-foot muted small">Projects save on their own to Documents\MixTape\Projects</div>
+      </aside>
+      <main class="shelf">
+        <div class="shelf-head"><span class="nt-label">Shelf</span><span class="muted small mono" id="shelf-count"></span><span class="muted small shelf-keys">↑ ↓ to pick · Enter to open</span></div>
+        <div class="shelf-list" id="project-grid"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Editor -->
+  <div id="editor" class="screen hidden">
+    <header class="topbar">
+      <div class="brand small"><span class="brand-mark"></span>MixTape</div>
+      <div class="menu-wrap">
+        <button class="btn ghost" id="menu-btn">Menu ▾</button>
+        <div class="menu hidden" id="menu"></div>
+      </div>
+      <button class="icon-btn" id="top-undo" title="Undo (Ctrl+Z)"></button>
+      <button class="icon-btn" id="top-redo" title="Redo (Ctrl+Y)"></button>
+      <div class="title-wrap"><input id="project-name" class="title-input" spellcheck="false"><span id="save-state" class="muted small"></span></div>
+      <div class="top-right">
+        <button class="icon-btn" id="theme-btn" title="Theme: dark, light or follow Windows"></button>
+        <span id="ffmpeg-badge" class="badge"></span>
+        <button class="btn accent" id="export-btn"></button>
+      </div>
+    </header>
+
+    <div class="shell" id="shell">
+      <nav class="rail" id="rail">
+        <button class="rail-btn" id="search-btn" title="Search effects, transitions, filters, presets and media (/)"></button>
+        <div class="rail-sep"></div>
+        <div class="rail-tabs" id="lib-tabs"></div>
+      </nav>
+
+      <div class="center" id="center">
+        <div class="upper" id="upper">
+          <section class="panel drawer" id="drawer">
+            <div class="drawer-head"><span class="drawer-title" id="drawer-title"></span></div>
+            <div class="subnav" id="lib-subnav"></div>
+            <div class="lib-content" id="lib-content"></div>
+          </section>
+          <div class="col-resizer" id="drawer-resizer"></div>
+
+          <section class="panel" id="preview">
+            <div class="stage" id="stage">
+              <canvas id="canvas"></canvas>
+              <svg id="gizmo"></svg>
+            </div>
+            <div class="player-bar">
+              <div class="tc"><span id="tc-now">00:00:00:00</span><span class="muted"> / </span><span class="muted" id="tc-dur">00:00:00:00</span></div>
+              <div class="transport">
+                <button class="icon-btn" id="btn-prev-frame" title="Previous frame (←)"></button>
+                <button class="icon-btn big" id="btn-play" title="Play / pause (Space)"></button>
+                <button class="icon-btn" id="btn-next-frame" title="Next frame (→)"></button>
+                <button class="icon-btn" id="btn-return" title="Pause returns to start: pausing puts the playhead back where playback began, so Space, Space replays the same bit"></button>
+              </div>
+              <div class="player-opts">
+                <span class="muted small mono" id="preview-info"></span>
+                <select id="quality" title="Preview quality">
+                  <option value="auto">Auto</option><option value="full">Full</option><option value="half">1/2</option><option value="quarter">1/4</option>
+                </select>
+                <select id="ratio" title="Canvas ratio"></select>
+                <button class="icon-btn" id="btn-snap" title="Save this frame as a picture and add it to Media"></button>
+                <button class="icon-btn" id="btn-full" title="Fullscreen preview"></button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="row-resizer" id="row-resizer"></div>
+
+        <section id="timeline">
+          <div class="tl-toolbar" id="tl-toolbar"></div>
+          <div class="tl-ov-row"><div class="tl-ov-pad"></div><canvas class="tl-overview" id="tl-overview" title="The whole project. Drag the window to move along, drag its ends to zoom, click to jump there."></canvas></div>
+          <div class="tl-body">
+            <div class="tl-heads" id="tl-heads"></div>
+            <div class="tl-scroll" id="tl-scroll">
+              <div class="tl-inner" id="tl-inner">
+                <canvas class="tl-ruler" id="tl-ruler"></canvas>
+                <div class="tl-tracks" id="tl-tracks"></div>
+                <div class="tl-playhead" id="tl-playhead"><div class="tl-playhead-cap"></div></div>
+                <div class="tl-snapline hidden" id="tl-snapline"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="col-resizer" id="insp-resizer"></div>
+      <section class="panel" id="inspector">
+        <div class="insp-head" id="insp-head"></div>
+        <div class="insp-findbar"><input type="search" id="insp-find" placeholder="Find a setting…" spellcheck="false"></div>
+        <div class="insp-tabs" id="insp-tabs"></div>
+        <div class="insp-body" id="insp-body"></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="drop-overlay" class="drop-overlay hidden"><div>Drop media to import</div></div>
+  <div id="toast" class="toast"></div>
+  <script type="importmap">{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }</script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

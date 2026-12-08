@@ -1,0 +1,93 @@
+{
+  "name": "mixtape",
+  "productName": "MixTape",
+  "version": "0.9.0",
+  "description": "Desktop motion-graphics video editor",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "portable": "node scripts/build-portable.js",
+    "icon": "node scripts/make-icon.js",
+    "dist": "node scripts/make-icon.js && electron-builder --win nsis"
+  },
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "onnxruntime-node": "^1.31.1",
+    "three": "^0.187.0"
+  },
+  "build": {
+    "appId": "com.mixtape.editor",
+    "productName": "MixTape",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "**/*",
+      "!dist/**",
+      "!scripts/**",
+      "!build/**",
+      "!**/*.map",
+      "!**/.git/**",
+      "!docs/**",
+      "!.superpowers/**",
+      "!plugins/**",
+      "!vendor/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/linux/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**",
+    "!node_modules/three/src/**",
+    "!node_modules/three/build/three.webgpu*.js",
+    "!node_modules/three/build/three.tsl.js",
+    "!node_modules/three/build/three.cjs",
+    "!node_modules/three/examples/jsm/{webxr,inspector,offscreen,physics,transpiler,tsl,capabilities,csm,nodes}/**"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/ffmpeg",
+        "to": "ffmpeg",
+        "filter": ["ffmpeg.exe", "ffprobe.exe", "LICENSE", "README.txt"]
+      },
+      {
+        "from": "LICENSE",
+        "to": "LICENSE.txt"
+      },
+      {
+        "from": "THIRD-PARTY-NOTICES.md",
+        "to": "THIRD-PARTY-NOTICES.md"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "${productName}-${version}-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MixTape",
+      "uninstallDisplayName": "MixTape ${version}"
+    },
+    "fileAssociations": [
+      {
+        "ext": "mixtape",
+        "name": "MixTape Project",
+        "description": "MixTape Project"
+      }
+    ]
+  }
+}

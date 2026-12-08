@@ -1,0 +1,133 @@
+// Editing operations shared by the library, inspector and timeline.
+import { state, commit, makeClip, placeClip, select, selectedClip, emit, localNow, projectDuration } from './state.js';
+import { makeCameraProps } from './cam3d.js';
+import { EFFECT_MAP } from './effects.js';
+import { prop } from './keyframes.js';
+import { uid, hexToRgba, toast } from './util.js';
+import { DEFAULT_TEXT, DEFAULT_SHAPE, FILTERS } from './presets.js';
+import { SHAPE_DEFAULTS, SHAPE_INFO } from './shapes.js';
+import { makeNull, makeGroup } from './layers.js';
+
+// A new effect gets the Alight Motion controls when it has them. Built-in callers that still pass the effect's own
+// shader value names (filters, presets) get the older controls, which keep working.
+// A plain new effect gets Alight Motion's controls where it has them. Values passed in (built-in presets, filters) were
+// written for the effect's own controls, so those keep them unless the caller says the values are AM's ({ am: true }).
+export function newEffect(type, overrides = {}, { am = false } = {}) {
+  const def = EFFECT_MAP[type];
+  const ui = !!def.ui && (am || Object.keys(overrides).length === 0);
+  const params = {};
+  for (const p of ui ? def.ui : def.params) {
+    if (!p.k) continue;
+    let v = overrides[p.k] ?? p.d;
+    if (p.t === 'c' && typeof v === 'string') v = hexToRgba(v);
+    params[p.k] = prop(Array.isArray(v) ? v.slice() : v);
+  }
+  const fx = { id: uid('fx'), type, enabled: true, params };
+  if (ui) fx.ui = 1;
+  return fx;
+}
+
+function targetClip(label) {
+  let clip = selectedClip();
+  if (!clip || clip.kind === 'audio') {
+    clip = makeClip('adjustment', { name: label || 'Adjustment', start: localNow(), duration: 3 });
+    placeClip(clip);
+    select(clip.id);
+    toast('No visual clip selected, so an adjustment layer was added at the playhead', 'info');
+  }
+  return clip;
+}
+
+export function applyEffect(type, overrides) {
+  const def = EFFECT_MAP[type];
+  if (!def) return null;
+  const sel = selectedClip();
+  if (def.only && (!sel || sel.kind !== def.only)) { toast(`${def.name} works on ${def.only} layers. Select one first.`, 'warn'); return null; }
+  if (sel && sel.kind === 'null' && !def.xform) { toast('A null is invisible: only Move & Transform effects do anything on it (and they move its linked layers). Put other effects on the layers themselves.', 'warn'); return null; }
+  const clip = targetClip(def.name);
+  const fx = newEffect(type, overrides);
+  clip.effects.push(fx);
+  commit();
+  emit('fxadded', { clip, fx });
+  return fx;
+}
+
+export function applyFilter(name, intensity = 100) {
+  const f = FILTERS.find((x) => x.name === name);
+  if (!f) return;
+  const clip = targetClip(`Filter: ${name}`);
+  const existing = clip.effects.find((fx) => fx.filter);
+  const fx = newEffect('color_grade', { ...f.p, intensity });
+  fx.filter = name;
+  if (existing) clip.effects[clip.effects.indexOf(existing)] = fx; else clip.effects.unshift(fx);
+  commit();
+  emit('fxadded', { clip, fx });
+}
+
+export function applyAnim(which, type, dur) {
+  const clip = selectedClip();
+  if (!clip || clip.kind === 'audio') { toast('Select a visual clip first', 'warn'); return; }
+  clip[which === 'in' ? 'animIn' : 'animOut'] = { type, dur };
+  commit();
+}
+
+export function addTextClip(preset) {
+  const text = { ...DEFAULT_TEXT, ...(preset ? preset.style : {}) };
+  const clip = makeClip('text', { name: text.content.split('\n')[0].slice(0, 24) || 'Text', start: localNow(), duration: 3, extra: { text } });
+  if (preset && preset.effects) for (const [type, o] of preset.effects) clip.effects.push(newEffect(type, o));
+  placeClip(clip);
+  select(clip.id);
+  commit();
+  return clip;
+}
+
+export function addShapeClip(type, extra = {}) {
+  const shape = { ...DEFAULT_SHAPE, type, ...(SHAPE_DEFAULTS[type] || {}), ...extra };
+  if (type === 'line') shape.w = 600;
+  const info = SHAPE_INFO[type];
+  const clip = makeClip('shape', { name: info ? info.name : type, start: localNow(), duration: 5, extra: { shape } });
+  placeClip(clip);
+  select(clip.id);
+  commit();
+  return clip;
+}
+
+export function addSolid(color = '#1e88e5') {
+  const clip = makeClip('solid', { name: 'Solid', start: localNow(), duration: 5, extra: { color } });
+  placeClip(clip);
+  select(clip.id);
+  commit();
+  return clip;
+}
+
+export function addNull() {
+  const clip = makeNull();
+  placeClip(clip);
+  select(clip.id);
+  commit();
+  return clip;
+}
+// A 3D camera that spans the timeline from the playhead; 3D layers are seen through it.
+export function addCamera() {
+  const start = localNow();
+  const clip = makeClip('camera', { name: 'Camera', start, duration: Math.max(5, projectDuration() - start), extra: { camera: makeCameraProps(state.project) } });
+  placeClip(clip);
+  select(clip.id);
+  commit();
+  return clip;
+}
+export function addEmptyGroup() {
+  const clip = makeGroup();
+  placeClip(clip);
+  select(clip.id);
+  commit();
+  return clip;
+}
+
+export function addAdjustment() {
+  const clip = makeClip('adjustment', { name: 'Adjustment layer', start: localNow(), duration: 5 });
+  placeClip(clip);
+  select(clip.id);
+  commit();
+  return clip;
+}

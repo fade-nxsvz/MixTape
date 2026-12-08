@@ -1,0 +1,8 @@
+node_modules/
+dist/
+# ffmpeg is downloaded separately (see the README)
+vendor/
+# local plugins for testing; installed plugins live in %APPDATA%\MixTape\plugins
+plugins/
+*.log
+.superpowers/

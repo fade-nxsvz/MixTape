@@ -1,0 +1,353 @@
+// Project model, selection, events, undo history and autosave.
+import { uid, debounce, deepClone } from './util.js';
+import { prop, shiftKeys, forEachProp } from './keyframes.js';
+import { upgradeParentLinks } from './links.js';
+
+export const state = {
+  project: null,
+  filePath: null,
+  time: 0,
+  playing: false,
+  sel: null, // selected clip id
+  multi: [], // extra selected clip ids (Ctrl/Shift+click)
+  ctx: [], // group ids: the group being edited (empty = main timeline)
+  zoom: 90, // timeline px per second
+  snap: true,
+  quality: 'auto',
+  exporting: false,
+};
+
+// ---------- events ----------
+const listeners = {};
+export function on(evt, fn) { (listeners[evt] = listeners[evt] || []).push(fn); }
+export function off(evt, fn) { const l = listeners[evt]; const i = l ? l.indexOf(fn) : -1; if (i >= 0) l.splice(i, 1); }
+export function emit(evt, data) { (listeners[evt] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } }); }
+
+// ---------- model factories ----------
+export const ASPECTS = {
+  '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5], '4:3': [4, 3], '3:4': [3, 4], '21:9': [21, 9], '2:1': [2, 1],
+};
+export function dimsForAspect(aspect, short = 1080) {
+  const [a, b] = ASPECTS[aspect] || ASPECTS['16:9'];
+  const even = (n) => Math.round(n / 2) * 2;
+  return a >= b ? [even((short * a) / b), short] : [short, even((short * b) / a)];
+}
+
+// bg: a colour or 'transparent'; new projects take the default chosen on the home screen (or in Details).
+export function newProject({ name = 'Untitled', aspect = '16:9', fps = 30, bg = (globalThis.localStorage && localStorage.getItem('mixtape.defaultBg')) || '#000000' } = {}) {
+  const [width, height] = dimsForAspect(aspect);
+  return {
+    version: 1, name, aspect, width, height, fps, bg,
+    media: [],
+    tracks: [{ id: uid('trk'), type: 'visual', clips: [], hidden: false, locked: false, muted: false, main: true }],
+    created: Date.now(),
+  };
+}
+
+export function makeTransform() {
+  return {
+    x: prop(0), y: prop(0), scale: prop(100), scaleX: prop(100), scaleY: prop(100),
+    rotation: prop(0), opacity: prop(100), anchorX: prop(0), anchorY: prop(0),
+  };
+}
+
+export function makeClip(kind, opts = {}) {
+  return {
+    id: uid('clip'), kind, name: opts.name || kind, mediaId: opts.mediaId || null,
+    start: opts.start || 0, duration: opts.duration || 5, in: opts.in || 0, speed: 1,
+    volume: 1, fadeIn: 0, fadeOut: 0, muted: false,
+    fit: opts.fit || 1, flipX: false, flipY: false, crop: { l: 0, t: 0, r: 0, b: 0 }, blend: 'normal',
+    transform: makeTransform(), effects: [],
+    animIn: { type: 'none', dur: 0.5 }, animOut: { type: 'none', dur: 0.5 },
+    ...(opts.extra || {}),
+  };
+}
+
+// ---------- lookups ----------
+export function media(id) { return state.project && state.project.media.find((m) => m.id === id); }
+// Search clips anywhere, including inside groups. Result: { clip, track, ti, ci, tracks, owner (group or null), offset (absolute start of the container) }.
+export function findClip(id, tracks = state.project && state.project.tracks, owner = null, offset = 0) {
+  if (!tracks || !id) return null;
+  for (let ti = 0; ti < tracks.length; ti++) {
+    const track = tracks[ti];
+    const ci = track.clips.findIndex((c) => c.id === id);
+    if (ci >= 0) return { clip: track.clips[ci], track, ti, ci, tracks, owner, offset };
+  }
+  for (const track of tracks) for (const c of track.clips) {
+    if (c.kind !== 'group' || !c.tracks) continue;
+    const f = findClip(id, c.tracks, c, offset + c.start);
+    if (f) return f;
+  }
+  return null;
+}
+export function selectedClip() { const f = findClip(state.sel); return f ? f.clip : null; }
+// Every clip in the project, including clips inside groups.
+export function walkClips(fn, tracks = state.project && state.project.tracks, owner = null) {
+  if (!tracks) return;
+  for (const tr of tracks) for (const c of tr.clips) { fn(c, tr, owner); if (c.kind === 'group' && c.tracks) walkClips(fn, c.tracks, c); }
+}
+// Every clip with its absolute start and the project-time window its container shows (a group cuts off what lies outside it).
+export function walkTimed(fn, tracks = state.project && state.project.tracks, off = 0, win = [-Infinity, Infinity], hidden = false, muted = false) {
+  if (!tracks) return;
+  for (const tr of tracks) for (const c of tr.clips) {
+    const h = hidden || (tr.type === 'visual' && tr.hidden) || !!c.hidden;
+    const m = muted || !!tr.muted;
+    const start = off + c.start;
+    const from = Math.max(win[0], start); const to = Math.min(win[1], start + c.duration);
+    fn(c, { track: tr, start, from, to, hidden: h, muted: m });
+    if (c.kind === 'group' && c.tracks) walkTimed(fn, c.tracks, start, [from, to], h, m || !!c.muted);
+  }
+}
+export function allClips() { const out = []; walkClips((c) => out.push(c)); return out; }
+export function projectDuration() {
+  return state.project ? state.project.tracks.reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.start + c.duration), m), 0) : 0;
+}
+export const isVisualKind = (k) => k !== 'audio';
+export const trackTypeFor = (clip) => (isVisualKind(clip.kind) ? 'visual' : 'audio');
+
+// ---------- group editing context ----------
+export function ctxGroups() {
+  const out = []; let tracks = state.project ? state.project.tracks : [];
+  for (const id of state.ctx) {
+    const g = tracks.flatMap((t) => t.clips).find((c) => c.id === id && c.kind === 'group');
+    if (!g) break;
+    out.push(g); tracks = g.tracks;
+  }
+  return out;
+}
+export function ctxGroup() { const g = ctxGroups(); return g.length ? g[g.length - 1] : null; }
+export function ctxTracks() { const g = ctxGroup(); return g ? g.tracks : state.project.tracks; }
+// Absolute (project) time of the current context's time 0.
+export function ctxOffset() { return ctxGroups().reduce((a, g) => a + g.start, 0); }
+// Playhead in the time of the timeline being edited.
+export function localNow() { return Math.max(0, state.time - ctxOffset()); }
+export function absStart(clip) { const f = findClip(clip.id); return (f ? f.offset : 0) + clip.start; }
+export function enterGroup(id) {
+  const f = findClip(id);
+  if (!f || f.clip.kind !== 'group') return;
+  // path from the root to this group
+  const path = []; let cur = f;
+  while (cur) { path.unshift(cur.clip.id); cur = cur.owner ? findClip(cur.owner.id) : null; }
+  state.ctx = path; state.sel = null; state.multi = [];
+  emit('ctx'); emit('project'); emit('select', null);
+}
+export function exitGroup(level = 0) {
+  state.ctx = state.ctx.slice(0, level); state.sel = null; state.multi = [];
+  emit('ctx'); emit('project'); emit('select', null);
+}
+function validateCtx() { const n = ctxGroups().length; if (n !== state.ctx.length) { state.ctx = state.ctx.slice(0, n); emit('ctx'); } }
+
+export function select(id, additive = false) {
+  if (additive && id) {
+    if (state.sel === id) { state.sel = state.multi.pop() || null; }
+    else if (state.multi.includes(id)) state.multi = state.multi.filter((x) => x !== id);
+    else { if (state.sel) state.multi.push(state.sel); state.sel = id; }
+  } else { state.sel = id; state.multi = []; }
+  emit('select', state.sel);
+}
+// All selected ids (primary last).
+export function selection() { return [...state.multi.filter((x) => x !== state.sel), ...(state.sel ? [state.sel] : [])].filter((id) => findClip(id)); }
+
+// ---------- tracks ----------
+export function newTrack(type, main = false) { return { id: uid('trk'), type, clips: [], hidden: false, locked: false, muted: false, ...(main ? { main: true } : {}) }; }
+export function addTrack(type, index, tracks = ctxTracks()) {
+  const t = newTrack(type);
+  if (index === undefined) {
+    if (type === 'visual') {
+      const firstVisual = tracks.findIndex((x) => x.type === 'visual');
+      tracks.splice(Math.max(0, firstVisual), 0, t);
+    } else tracks.push(t);
+  } else tracks.splice(index, 0, t);
+  return t;
+}
+
+export function fits(track, start, dur, ignoreId) {
+  return !track.clips.some((c) => c.id !== ignoreId && start < c.start + c.duration - 1e-6 && start + dur > c.start + 1e-6);
+}
+
+export function placeClip(clip, preferredTrackId, tracks = ctxTracks()) {
+  const type = trackTypeFor(clip);
+  let track = preferredTrackId && tracks.find((t) => t.id === preferredTrackId && t.type === type && fits(t, clip.start, clip.duration));
+  if (!track) {
+    // main track first, then overlays upward
+    const candidates = tracks.filter((t) => t.type === type && !t.locked);
+    const ordered = type === 'visual' ? candidates.slice().reverse() : candidates;
+    track = ordered.find((t) => fits(t, clip.start, clip.duration));
+  }
+  if (!track) track = addTrack(type, undefined, tracks);
+  track.clips.push(clip);
+  track.clips.sort((a, b) => a.start - b.start);
+  return track;
+}
+
+export function removeClip(id) {
+  const f = findClip(id);
+  if (!f) return;
+  f.track.clips.splice(f.ci, 1);
+  // children of a removed layer keep their place on screen
+  walkClips((c) => { if (c.parent === id) { delete c.parent; delete c.parentBase; } if (c.matte && c.matte.layer === id) delete c.matte; });
+  if (state.sel === id) state.sel = null;
+  state.multi = state.multi.filter((x) => x !== id);
+}
+
+function pruneList(tracks, root) {
+  let out = tracks.filter((t) => t.clips.length || t.main);
+  if (!out.some((t) => t.type === 'visual')) out.unshift(newTrack('visual', true));
+  // keep visual tracks above audio tracks
+  out.sort((a, b) => (a.type === b.type ? 0 : a.type === 'visual' ? -1 : 1));
+  for (const t of out) for (const c of t.clips) if (c.kind === 'group') c.tracks = pruneList(c.tracks || [], false);
+  if (!root && !out.length) out = [newTrack('visual', true)];
+  return out;
+}
+export function pruneTracks() {
+  const p = state.project;
+  p.tracks = pruneList(p.tracks, true);
+}
+
+// New ids for a clip, its effects and (for groups) every clip inside; parent links inside a group follow the new ids.
+export function reIdClip(clip) {
+  const map = new Map();
+  const visit = (c) => {
+    const nid = uid('clip'); map.set(c.id, nid); c.id = nid;
+    (c.effects || []).forEach((fx) => { fx.id = uid('fx'); });
+    if (c.kind === 'group') for (const t of c.tracks || []) { t.id = uid('trk'); t.clips.forEach(visit); }
+  };
+  visit(clip);
+  const fix = (c) => {
+    if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent);
+    if (c.matte && c.matte.layer && map.has(c.matte.layer)) c.matte.layer = map.get(c.matte.layer);
+    (c.effects || []).forEach((fx) => { if (fx.params) for (const v of Object.values(fx.params)) if (v && typeof v.v === 'string' && map.has(v.v)) v.v = map.get(v.v); });
+    if (c.kind === 'group') for (const t of c.tracks || []) t.clips.forEach(fix);
+  };
+  fix(clip);
+  return map;
+}
+
+// Keep the part of a group's contents between local times a and b, re-timed so a becomes 0.
+export function trimGroupContents(g, a, b) {
+  for (const t of g.tracks || []) {
+    t.clips = t.clips.filter((c) => c.start < b - 1e-6 && c.start + c.duration > a + 1e-6);
+    for (const c of t.clips) {
+      if (c.start < a) {
+        const cut = a - c.start;
+        c.in = (c.in || 0) + cut * (c.speed || 1); c.duration -= cut; c.start = a;
+        forEachProp(c, (p) => shiftKeys(p, -cut));
+      }
+      if (c.start + c.duration > b) c.duration = b - c.start;
+      c.start -= a;
+    }
+  }
+}
+
+// ---------- editing ops ----------
+export function splitClip(id, t) {
+  const f = findClip(id);
+  if (!f) return null;
+  const c = f.clip;
+  const local = t - c.start;
+  const fr = 1 / state.project.fps;
+  if (local < fr || local > c.duration - fr) return null;
+  const right = deepClone(c);
+  reIdClip(right);
+  right.start = t;
+  right.duration = c.duration - local;
+  right.in = (c.in || 0) + local * (c.speed || 1);
+  right.animIn = { type: 'none', dur: c.animIn.dur };
+  right.fadeIn = 0;
+  forEachProp(right, (p) => shiftKeys(p, -local));
+  if (c.kind === 'group') { trimGroupContents(right, local, c.duration); trimGroupContents(c, 0, local); }
+  c.duration = local;
+  c.animOut = { type: 'none', dur: c.animOut.dur };
+  c.fadeOut = 0;
+  f.track.clips.splice(f.ci + 1, 0, right);
+  return right;
+}
+
+// A copied layer keeps its parent link only while that parent is on screen at some point of the copy's time.
+// Otherwise the copy (pasted far away, or duplicated past the parent's end) would sit frozen in the parent's
+// last pose (e.g. a shake null's final zoom), far from where the layer itself says it is.
+export function dropStrayParent(c, tracks) {
+  if (!c.parent) return;
+  const par = tracks.flatMap((t) => t.clips).find((x) => x.id === c.parent);
+  const overlaps = par && par.start < c.start + c.duration - 1e-6 && c.start < par.start + par.duration - 1e-6;
+  if (!overlaps) { delete c.parent; delete c.parentBase; }
+}
+
+export function duplicateClip(id) {
+  const f = findClip(id);
+  if (!f) return null;
+  const copy = deepClone(f.clip);
+  reIdClip(copy);
+  copy.start = f.clip.start + f.clip.duration;
+  dropStrayParent(copy, f.tracks);
+  placeClip(copy, f.track.id, f.tracks);
+  return copy;
+}
+
+// ---------- history ----------
+const undoStack = [];
+const redoStack = [];
+let lastSnap = null;
+const MAX_UNDO = 120;
+
+export function resetHistory() {
+  undoStack.length = 0; redoStack.length = 0;
+  lastSnap = JSON.stringify(state.project);
+}
+
+const autosave = debounce(() => saveProject().catch((e) => console.error('autosave failed', e)), 1200);
+
+// Call after any finished change. Live slider drags call emit('render') only and commit on release.
+export function commit() {
+  pruneTracks();
+  const snap = JSON.stringify(state.project);
+  if (snap === lastSnap) { emit('project'); return; }
+  if (lastSnap) undoStack.push(lastSnap);
+  if (undoStack.length > MAX_UNDO) undoStack.shift();
+  redoStack.length = 0;
+  lastSnap = snap;
+  emit('project');
+  autosave();
+}
+
+function restore(snap) {
+  const keepMedia = new Map(state.project.media.map((m) => [m.id, m]));
+  state.project = JSON.parse(snap);
+  // keep runtime-only media info (thumb strips, peaks) that may have been computed after the snapshot
+  state.project.media.forEach((m) => { const k = keepMedia.get(m.id); if (k) Object.assign(m, { thumb: m.thumb || k.thumb }); });
+  lastSnap = snap;
+  if (state.sel && !findClip(state.sel)) state.sel = null;
+  state.multi = state.multi.filter((x) => findClip(x));
+  validateCtx();
+  emit('project');
+  emit('select', state.sel);
+  autosave();
+}
+export function undo() { if (!undoStack.length) return; redoStack.push(lastSnap); restore(undoStack.pop()); }
+export function redo() { if (!redoStack.length) return; undoStack.push(lastSnap); restore(redoStack.pop()); }
+
+// ---------- save / load ----------
+export async function saveProject() {
+  if (!state.project || !state.filePath) return;
+  state.project.durationCache = projectDuration();
+  await window.api.writeProject(state.filePath, JSON.stringify(state.project));
+  emit('saved');
+}
+
+export function loadProjectData(json, filePath) {
+  const p = typeof json === 'string' ? JSON.parse(json) : json;
+  p.media = p.media || [];
+  p.tracks = p.tracks || [];
+  upgradeParentLinks(p.tracks); // links saved before v0.7 measured from the parent's pose at link time
+  state.project = p;
+  state.filePath = filePath;
+  state.time = 0;
+  state.sel = null;
+  state.multi = [];
+  state.ctx = [];
+  pruneTracks();
+  resetHistory();
+  emit('load');
+  emit('project');
+  emit('select', null);
+}

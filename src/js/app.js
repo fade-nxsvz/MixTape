@@ -1,0 +1,250 @@
+// Boot: wires the panels together, menus, keyboard shortcuts, drag & drop, autosave thumbnails, self-test.
+import { state, on, emit, commit, undo, redo, saveProject, projectDuration, selectedClip } from './state.js';
+import { el, icon, toast, debounce } from './util.js';
+import { initPlayer, toggle, seek, stepFrames, pause, layoutCanvas, requestRender } from './player.js';
+import { initPreview } from './preview.js';
+import { initLibrary, showTab, libraryTabs } from './library.js';
+import { initTimeline, splitDelete, splitSelected, deleteSelected, duplicateSelected, jumpKey, jumpBeat, toggleAllKeys, setZoom, fitZoom, zoomToFit, zoomToSelection } from './timeline.js';
+import { initInspector } from './inspector.js';
+import { markBeat } from './beatedit.js';
+import { importDialog, importPaths, queueScrubCopies } from './media.js';
+import { openExportDialog } from './exporter.js';
+import { initHome, showHome, createProject } from './home.js';
+import { runSelfTest } from './selftest.js';
+import { copySelection, pasteClips, openPasteAttributes } from './clipboard.js';
+import { groupSelection, ungroupSelection } from './clipmenu.js';
+import { exitGroup } from './state.js';
+import { initTheme, cycleTheme, themePref, themeLabel } from './theme.js';
+import { initLayout, setDrawerOpen, drawerOpen } from './layout.js';
+import { initSearch, openSearch } from './search.js';
+import { initFonts, addFontFiles, isFontPath } from './fonts.js';
+import { initSessionLog, hookAppEvents, sessionLogOn, setSessionLog, openSessionLogs } from './sessionlog.js';
+import { actionFor, keyLabel, openShortcuts } from './shortcuts.js';
+
+function openEditor() {
+  document.getElementById('home').classList.add('hidden');
+  document.getElementById('editor').classList.remove('hidden');
+  document.getElementById('project-name').value = state.project.name;
+  setTimeout(() => { layoutCanvas(); requestRender(); fitZoom(); }, 30);
+  queueScrubCopies(state.project.media);
+}
+
+async function goHome() {
+  pause();
+  await updateThumb();
+  await saveProject();
+  state.project = null;
+  showHome();
+}
+
+async function updateThumb() {
+  if (!state.project) return;
+  try {
+    const cv = document.getElementById('canvas');
+    if (!cv.width) return;
+    const t = document.createElement('canvas');
+    t.width = 320; t.height = Math.round((320 * cv.height) / cv.width);
+    t.getContext('2d').drawImage(cv, 0, 0, t.width, t.height);
+    state.project.thumb = t.toDataURL('image/jpeg', 0.7);
+  } catch { /* ignore */ }
+}
+
+function buildMenu() {
+  const menu = document.getElementById('menu');
+  const btn = document.getElementById('menu-btn');
+  // kbd is a shortcut action id; its label is read each time the menu opens, so changed shortcuts show
+  const kbds = [];
+  const item = (label, kbd, fn) => {
+    const k = kbd ? el('kbd', {}) : null;
+    if (k) kbds.push(() => { k.textContent = keyLabel(kbd); });
+    return el('button', { onclick: () => { menu.classList.add('hidden'); fn(); } }, el('span', {}, label), k);
+  };
+  btn.addEventListener('click', () => kbds.forEach((f) => f()));
+  // Session log on / off: the label says what clicking it does
+  const logLabel = el('span', {});
+  const logItem = el('button', { onclick: () => { menu.classList.add('hidden'); setSessionLog(!sessionLogOn()); } }, logLabel);
+  const drawLog = () => { logLabel.textContent = sessionLogOn() ? 'Turn session log off' : 'Turn session log on…'; };
+  btn.addEventListener('click', drawLog); drawLog();
+  menu.append(
+    item('New project', '', () => goHome().then(() => createProject('16:9'))),
+    item('Back to home', '', goHome),
+    el('div', { class: 'sep' }),
+    item('Import media…', 'import', () => importDialog()),
+    item('Save', 'save', async () => { await updateThumb(); await saveProject(); toast('Saved', 'ok'); }),
+    item('Save as…', 'saveAs', saveAs),
+    item('Export…', 'export', openExportDialog),
+    el('div', { class: 'sep' }),
+    item('Undo', 'undo', undo), item('Redo', 'redo', redo),
+    item('Keyboard shortcuts…', '', () => openShortcuts()),
+    el('div', { class: 'sep' }),
+    item('Interpolate a video…', '', async () => (await import('./aitools.js')).openToolDialog('interpolate', { doneLabel: 'Add to media', onDone: (r) => importPaths([r.output]) })),
+    item('Enhance a video…', '', async () => (await import('./aitools.js')).openToolDialog('enhance', { doneLabel: 'Add to media', onDone: (r) => importPaths([r.output]) })),
+    item('Remove a picture\'s background…', '', async () => {
+      const p = await window.api.bgPickImage();
+      if (!p) return;
+      (await import('./cutout.js')).openCutout({ path: p, name: p.split(/[\\/]/).pop(), saveLabel: 'Save and add to media', onSaved: (f) => importPaths([f]) });
+    }),
+    item('Open generated files folder', '', () => window.api.openGenerated()),
+    el('div', { class: 'sep' }),
+    logItem,
+    item('Open session logs folder', '', openSessionLogs),
+    el('div', { class: 'sep' }),
+    item('Locate ffmpeg…', '', async () => { const r = await window.api.setFfmpeg(); updateBadge(); toast(r.ffmpeg ? `Using ${r.ffmpeg}` : 'ffmpeg still not found', r.ffmpeg ? 'ok' : 'error'); }),
+  );
+  btn.onclick = (e) => { e.stopPropagation(); menu.classList.toggle('hidden'); };
+  document.addEventListener('click', () => menu.classList.add('hidden'));
+}
+
+async function saveAs() {
+  const p = await window.api.saveAsDialog(state.project.name);
+  if (!p) return;
+  state.filePath = p;
+  state.project.name = p.split(/[\\/]/).pop().replace(/\.mixtape$/, '');
+  document.getElementById('project-name').value = state.project.name;
+  await saveProject();
+  toast(`Saved to ${p}`, 'ok');
+}
+
+async function updateBadge() {
+  const info = await window.api.info();
+  const b = document.getElementById('ffmpeg-badge');
+  if (info.ffmpeg) { b.textContent = 'ffmpeg ready'; b.className = 'badge'; b.onclick = null; }
+  else { b.textContent = 'ffmpeg missing'; b.className = 'badge bad'; b.title = 'Click to locate ffmpeg.exe'; b.onclick = async () => { await window.api.setFfmpeg(); updateBadge(); }; }
+}
+
+function keyboard() {
+  window.addEventListener('keydown', (e) => {
+    if (!state.project || document.getElementById('editor').classList.contains('hidden')) return;
+    const t = e.target;
+    const tag = (t.tagName || '').toLowerCase();
+    const type = String(t.type || '').toLowerCase();
+    const k = e.key.toLowerCase();
+    // Only typing fields keep the keyboard. A slider, checkbox or button that was just clicked doesn't, so
+    // Space, Q, W and the rest still work after touching the zoom slider or a volume slider.
+    const typing = tag === 'textarea' || tag === 'select' || t.isContentEditable
+      || (tag === 'input' && !['range', 'checkbox', 'radio', 'button', 'submit', 'color', 'file'].includes(type));
+    if (typing) { if (e.key === 'Escape') t.blur(); return; }
+    if (document.querySelector('.modal-back')) return;
+    if (['control', 'shift', 'alt', 'meta', 'tab'].includes(k)) return;
+    const control = tag === 'input' || tag === 'button';
+    if (control && type === 'range' && !e.altKey && /^(arrow|page|home$|end$)/.test(k)) return; // arrows still nudge the slider
+    if (control && k === 'enter') return; // Enter still presses a focused button
+    if (control) t.blur(); // so Space doesn't also press the button or tick the box
+    // Shortcuts are looked up from the (customizable) table in shortcuts.js
+    const act = actionFor(e);
+    if (!act || !ACTION_RUN[act]) return;
+    e.preventDefault();
+    ACTION_RUN[act]();
+  });
+}
+
+const ACTION_RUN = {
+  play: () => toggle(),
+  frameBack: () => stepFrames(-1),
+  frameNext: () => stepFrames(1),
+  secBack: () => { pause(); seek(Math.max(0, state.time - 1)); },
+  secNext: () => { pause(); seek(state.time + 1); },
+  beatBack: () => jumpBeat(-1),
+  beatNext: () => jumpBeat(1),
+  toStart: () => { pause(); seek(0); },
+  toEnd: () => { pause(); seek(projectDuration()); },
+  keyBack: () => jumpKey(-1),
+  keyNext: () => jumpKey(1),
+  split: () => splitSelected(),
+  splitLeft: () => splitDelete('left'),
+  splitRight: () => splitDelete('right'),
+  delete: () => deleteSelected(),
+  duplicate: () => duplicateSelected(),
+  copy: () => { if (copySelection()) toast('Copied'); },
+  paste: () => pasteClips(),
+  pasteAttrs: () => openPasteAttributes(),
+  group: () => groupSelection(),
+  ungroup: () => ungroupSelection(),
+  undo: () => undo(),
+  redo: () => redo(),
+  keyAll: () => toggleAllKeys(),
+  beat: () => markBeat({ bar: false }),
+  bar: () => markBeat({ bar: true }),
+  deselect: () => { const { select } = window.__mt; if (state.sel || !state.ctx.length) select(null); else exitGroup(state.ctx.length - 1); },
+  graph: () => import('./grapheditor.js').then((m) => m.toggleGraph()),
+  snap: () => { state.snap = !state.snap; toast(`Snapping ${state.snap ? 'on' : 'off'}`); },
+  zoomIn: () => setZoom(state.zoom * 1.4),
+  zoomOut: () => setZoom(state.zoom / 1.4),
+  save: () => updateThumb().then(saveProject).then(() => toast('Saved', 'ok')),
+  saveAs: () => saveAs(),
+  export: () => openExportDialog(),
+  import: () => importDialog(),
+  zoomFit: () => zoomToFit(),
+  zoomSel: () => zoomToSelection(),
+  search: () => openSearch(),
+  toggleDrawer: () => setDrawerOpen(!drawerOpen()),
+  cycleTheme: () => document.getElementById('theme-btn').click(),
+};
+libraryTabs().forEach((id, i) => { ACTION_RUN[`railTab${i + 1}`] = () => showTab(id); });
+
+function dragDrop() {
+  const ov = document.getElementById('drop-overlay');
+  let depth = 0;
+  const isFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!isFiles(e) || !state.project) return; depth++; ov.classList.remove('hidden'); });
+  window.addEventListener('dragleave', (e) => { if (!isFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) ov.classList.add('hidden'); });
+  window.addEventListener('dragover', (e) => { e.preventDefault(); });
+  window.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    depth = 0; ov.classList.add('hidden');
+    if (!state.project || !isFiles(e)) return;
+    const all = [...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean);
+    const fontFiles = all.filter(isFontPath); const paths = all.filter((p) => !isFontPath(p));
+    if (fontFiles.length) await addFontFiles(fontFiles);
+    if (paths.length) { showTab('media'); await importPaths(paths); }
+  });
+}
+
+function topbar() {
+  document.getElementById('top-undo').append(icon('undo', 15));
+  document.getElementById('top-undo').onclick = () => undo();
+  document.getElementById('top-redo').append(icon('redo', 15));
+  document.getElementById('top-redo').onclick = () => redo();
+  const tb = document.getElementById('theme-btn');
+  const paint = () => { tb.innerHTML = ''; tb.append(icon(themePref() === 'light' ? 'sun' : themePref() === 'system' ? 'contrast' : 'moon', 15)); tb.title = `Theme: ${themeLabel()} (click to change)`; };
+  tb.onclick = () => { cycleTheme(); toast(`Theme: ${themeLabel()}`); };
+  on('theme', paint);
+  paint();
+}
+
+async function boot() {
+  const { select } = await import('./state.js');
+  window.__mt = { state, select, commit, emit };
+  initTheme();
+  document.getElementById('export-btn').append(icon('export', 15), 'Export');
+  document.getElementById('export-btn').onclick = openExportDialog;
+  buildMenu();
+  initLibrary();
+  initTimeline();
+  initInspector();
+  initPlayer(document.getElementById('canvas'), document.getElementById('stage'));
+  initPreview();
+  initHome(openEditor);
+  keyboard();
+  dragDrop();
+  topbar();
+  initLayout();
+  initSearch();
+  updateBadge();
+  if (!new URLSearchParams(location.search).get('selftest')) { initSessionLog(); hookAppEvents(); }
+  const name = document.getElementById('project-name');
+  name.addEventListener('change', () => { if (state.project) { state.project.name = name.value.trim() || 'Untitled'; commit(); } });
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
+  const saveState = document.getElementById('save-state');
+  on('saved', () => { saveState.textContent = `Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`; });
+  on('project', () => { saveState.textContent = 'Saving…'; });
+  on('rendered', debounce(updateThumb, 4000));
+  window.addEventListener('beforeunload', () => { if (state.project) { saveProject(); } });
+
+  await initFonts();
+  const params = new URLSearchParams(location.search);
+  if (params.get('selftest')) { await runSelfTest(params.get('selftest'), openEditor, { installEngines: params.get('engines') === 'install', only: params.get('only') }); return; }
+  showHome();
+}
+
+boot().catch((e) => { console.error(e.stack || e); document.body.appendChild(el('pre', { style: { color: 'var(--danger)', padding: '20px' } }, String(e.stack || e))); });
