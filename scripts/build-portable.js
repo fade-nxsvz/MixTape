@@ -72,7 +72,7 @@ fs.writeFileSync(path.join(out, 'READ ME FIRST.txt'), [
   'The optional AI engines (RIFE, Real-ESRGAN) and background removal models download from inside the app when you pick them.',
   'Details tab -> Editor shows which graphics card MixTape is using.',
   '',
-  'MixTape is free software under the GNU GPL v3 (resources\\app\\LICENSE); its source code is at <your repository link>.',
+  'MixTape is free software under the GNU GPL v3 (resources\\app\\LICENSE); its source code is at https://github.com/fade-nxsvz/MixTape',
   'ffmpeg is a separate program under its own licence (resources\\ffmpeg\\LICENSE), with its source link in resources\\ffmpeg\\README.txt.',
   'Other parts and their licences: resources\\app\\THIRD-PARTY-NOTICES.md.',
 ].join('\r\n'));
