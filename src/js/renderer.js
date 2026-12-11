@@ -477,6 +477,7 @@ export class Renderer {
       return passesOf(def).length > 0;
     });
     if (L.an.blur > 0.3) chain = [{ type: 'gaussian_blur', params: { strength: { v: L.an.blur }, dir: { v: 0 }, edge: { v: false } } }, ...chain];
+    if (L.an.fx && L.an.fx.length) chain = [...chain, ...L.an.fx]; // effects an in / out animation adds while it plays (flash, 3D flip, whip blur…)
     let flat = null; // the whole layer stretched over a target, for a first effect that wants it (Tiles)
     let layer; let box;
     if (clip.kind === 'adjustment') {

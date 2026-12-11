@@ -68,6 +68,9 @@ function pictures() {
   return picsReady;
 }
 
+// The sample photo as a media item, once it is in the image cache (preset thumbnails draw grades over it).
+export async function samplePhoto() { await pictures(); return PHOTO; }
+
 // ---------- scenes ----------
 const imageClip = (m, scale = 100, extra = {}) => { const c = makeClip('image', { mediaId: m.id, duration: 10, fit: Math.min(PW / m.width, PH / m.height) }); c.transform.scale.v = scale; Object.assign(c, extra); return c; };
 const project = (clips) => ({ width: PW, height: PH, fps: 30, bg: '#1a1b20', media: [PHOTO, CHECK], tracks: clips.map((c, i) => ({ id: `pvt${i}`, type: 'visual', clips: [c], hidden: false, locked: false, muted: false })).reverse() }); // content colour

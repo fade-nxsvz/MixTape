@@ -52,7 +52,7 @@ export function localMatrix(clip, lt, an, mods) {
   const ev = (p) => evalProp(p, lt);
   const tr = clip.transform;
   const sc = (ev(tr.scale) / 100) * an.scale * (clip.fit || 1);
-  const sx = sc * (ev(tr.scaleX) / 100) * an.sx; const sy = sc * (ev(tr.scaleY) / 100);
+  const sx = sc * (ev(tr.scaleX) / 100) * an.sx; const sy = sc * (ev(tr.scaleY) / 100) * (an.sy ?? 1);
   const rot = ((ev(tr.rotation) + an.rot) * Math.PI) / 180;
   let m = Tm(ev(tr.x) + an.dx, ev(tr.y) + an.dy);
   if (mods) m = mul(m, mods.pre);

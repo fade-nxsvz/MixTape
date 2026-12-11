@@ -50,7 +50,7 @@ export function openClipMenu(x, y, clip) {
     item('paste', 'Paste layers', () => pasteClips(), { key: 'Ctrl+V', disabled: !hasClipboard() }),
     item('paste', 'Paste attributes…', () => openPasteAttributes(), { key: 'Ctrl+Shift+V', disabled: !hasAttrSource() }),
     sep(),
-    item('star', multi ? 'Save layers as preset…' : 'Save as preset…', () => promptSavePreset()),
+    item('bookmark', multi ? 'Save layers as preset…' : 'Save as preset…', () => promptSavePreset()),
     sep(),
     item('group', multi ? `Group ${sel.length} layers` : 'Group', groupSelection, { key: 'Ctrl+G' }),
   ];

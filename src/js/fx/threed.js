@@ -102,7 +102,9 @@ void main(){
   vec3 ro = vec3(0., 0., cam); vec3 rd = normalize(vec3(o, 0.) - ro); mat3 M = RY(radians(p_ry)) * RX(radians(-p_rx)); vec3 n = M * vec3(0., 0., 1.);
   float den = dot(rd, n); if (abs(den) < 1e-6) { fragColor = vec4(0.); return; } float t = -dot(ro, n) / den; if (t <= 0.) { fragColor = vec4(0.); return; }
   vec3 X = transpose(M) * (ro + rd * t); vec2 s = X.xy * R / lp + .5; bool front = dot(-rd, n) > 0.; int bk = int(p_back + .5);
-  if (!front) { if (bk == 2) { fragColor = vec4(0.); return; } if (bk == 0) s.x = 1. - s.x; }
+  // Seen from behind, the layer is already mirrored (like a picture on glass), which is what a real flip shows.
+  // "Same image" turns it back the readable way, along the axis that turned it over.
+  if (!front) { if (bk == 2) { fragColor = vec4(0.); return; } if (bk == 1) { if (cos(radians(p_rx)) < 0. && cos(radians(p_ry)) >= 0.) s.y = 1. - s.y; else s.x = 1. - s.x; } }
   if (!INB(s)) { fragColor = vec4(0.); return; }
   vec4 c = LT(s); if (!front && bk == 3) c = vec4(p_backColor.rgb, 1.) * LT(s).a;
   float sh = 1. - p_shade / 100. * (1. - abs(dot(rd, n))); fragColor = vec4(c.rgb * sh, c.a);

@@ -6,7 +6,7 @@ import { renderManga } from './manga.js';
 import { EFFECTS, CATEGORIES } from './effects.js';
 import { FILTERS, ANIMS, TEXT_PRESETS } from './presets.js';
 import { SHAPE_LIST, SHAPE_DEFAULTS, shapeD } from './shapes.js';
-import { listPresets, insertPreset, deletePreset, promptSavePreset, presetGroup, saveCurvePreset, askText } from './userpresets.js';
+import { listPresets, insertPreset, deletePreset, promptSavePreset, presetGroup, saveCurvePreset, askText, refreshThumb } from './userpresets.js';
 import { importDialog, importPaths, addMediaClip } from './media.js';
 import { applyEffect, applyFilter, applyAnim, addTextClip, addShapeClip, addSolid, addAdjustment, addNull, addEmptyGroup, addCamera } from './ops.js';
 import { groupSelection, parentSelectionToNewNull } from './clipmenu.js';
@@ -16,7 +16,7 @@ import { layoutState, setDrawerOpen, drawerOpen, rememberTab } from './layout.js
 
 const TABS = [
   ['media', 'Media', 'media'], ['audio', 'Audio', 'audio'], ['text', 'Text', 'text'], ['shapes', 'Shapes', 'shapes'], ['elements', 'Elements', 'box'],
-  ['effects', 'Effects', 'effects'], ['transitions', 'Transitions', 'transitions'], ['filters', 'Filters', 'filters'], ['adjust', 'Adjust', 'adjust'], ['presets', 'Presets', 'star'],
+  ['effects', 'Effects', 'effects'], ['transitions', 'Transitions', 'transitions'], ['filters', 'Filters', 'filters'], ['adjust', 'Adjust', 'adjust'], ['presets', 'Presets', 'bookmark'],
   ['manga', 'Animate', 'manga'],
 ];
 // tabs added by plugins (plugins.js): id -> render(root)
@@ -321,7 +321,7 @@ function renderElements(root) {
 async function renderPresets(root) {
   const sub = ui.sub.presets;
   if (sub === 'Graphs') return renderCurvePresets(root);
-  root.appendChild(el('button', { class: 'btn block accent', onclick: () => promptSavePreset() }, icon('star', 16), 'Save selected layers as preset'));
+  root.appendChild(el('button', { class: 'btn block accent', onclick: () => promptSavePreset() }, icon('bookmark', 16), 'Save selected layers as preset'));
   root.appendChild(el('div', { class: 'hint' }, sub === 'Audio'
     ? 'Audio layers saved as presets land here: volume and its keyframes, fades, beats and every audio effect. Click one to add it at the playhead, or drag it onto the timeline.'
     : 'A preset keeps everything about a layer: effects, keyframes, animations, text and shape style, parents and groups. Click one to add it at the playhead, or drag it onto the timeline. Presets made only of audio layers are on the Audio tab.'));
@@ -334,7 +334,9 @@ async function renderPresets(root) {
   const grid = el('div', { class: 'tile-grid presets' });
   for (const p of list) {
     const prev = el('div', { class: 'tprev', style: p.thumb ? { backgroundImage: `url(${p.thumb})`, backgroundSize: 'cover', backgroundPosition: 'center' } : {} });
-    if (!p.thumb) prev.appendChild(icon('star', 24));
+    const ph = p.thumb ? null : prev.appendChild(icon('bookmark', 24));
+    // presets saved before waveforms / sample-photo grades get their new picture now (saved back to the file)
+    refreshThumb(p).then((t) => { if (t && t !== prev.dataset.thumb) { prev.dataset.thumb = t; Object.assign(prev.style, { backgroundImage: `url(${t})`, backgroundSize: 'cover', backgroundPosition: 'center' }); if (ph) ph.remove(); } }).catch(() => {});
     if (p.count > 1) prev.appendChild(el('span', { class: 'mdur' }, `${p.count} layers`));
     const del = el('button', { class: 'madd', title: 'Delete preset (moves the file to the Recycle Bin)', onclick: async (e) => {
       e.stopPropagation();
@@ -355,7 +357,7 @@ async function renderCurvePresets(root) {
   root.appendChild(el('button', { class: 'btn block accent', disabled: !clip, title: clip ? 'Save the curve you copied in the graph editor' : 'Copy a curve in the graph editor first', onclick: async () => {
     const name = await askText('Save curve as preset', 'My curve');
     if (name) await saveCurvePreset(name, clip);
-  } }, icon('star', 16), 'Save copied curve as preset'));
+  } }, icon('bookmark', 16), 'Save copied curve as preset'));
   root.appendChild(el('div', { class: 'hint' }, 'A curve is the shape of the motion between two keyframes. Save one from the graph editor (Save, or Copy then the button above). To use one, open the graph editor, select the stretch between two keyframes, then click a curve here.'));
   const holder = el('div', {}, el('div', { class: 'muted small' }, 'Loading…'));
   root.appendChild(holder);

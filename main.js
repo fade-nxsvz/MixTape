@@ -79,6 +79,16 @@ function createWindow() {
   const q = SELFTEST ? '?selftest=' + encodeURIComponent(SELFTEST.split('=').slice(1).join('=')) + (process.argv.includes('--install-engines') ? '&engines=install' : '') + (process.argv.find((a) => a.startsWith('--only=')) ? `&only=${process.argv.find((a) => a.startsWith('--only=')).slice(7)}` : '') : '';
   win.loadURL('app://local/index.html' + q);
   win.on('page-title-updated', (e) => e.preventDefault());
+  // Blank-window diagnostics: log what happened to %APPDATA%\MixTape\crash.log, and recover by reloading.
+  const crashLog = (msg) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'crash.log'), `[${new Date().toISOString()}] ${msg}\n`); } catch {} };
+  let lastReload = 0;
+  const recover = (why) => { crashLog(why); if (Date.now() - lastReload > 5000 && win && !win.isDestroyed()) { lastReload = Date.now(); win.webContents.reload(); } };
+  win.webContents.on('render-process-gone', (e, d) => recover(`renderer gone: ${d.reason} (exit ${d.exitCode})`));
+  win.webContents.on('unresponsive', () => crashLog('window unresponsive'));
+  win.webContents.on('responsive', () => crashLog('window responsive again'));
+  win.webContents.on('did-fail-load', (e, code, desc, url) => crashLog(`load failed: ${code} ${desc} ${url}`));
+  win.webContents.on('console-message', (e) => { if (e.level === 'error' || e.level === 3) crashLog(`renderer error: ${e.message} ${e.sourceId}:${e.lineNumber}`); });
+  app.on('child-process-gone', (e, d) => crashLog(`child process gone: ${d.type} ${d.reason} (exit ${d.exitCode})`));
   if (SELFTEST) {
     win.webContents.on('console-message', (e) => console.log('[renderer]', e.message, `${e.sourceId}:${e.lineNumber}`));
     win.webContents.on('render-process-gone', (e, d) => console.log('[renderer gone]', JSON.stringify(d)));

@@ -427,7 +427,7 @@ function renderMulti() {
       act('paste', 'Paste attributes…', () => openPasteAttributes(), { disabled: !hasAttrSource(), title: 'Copy a layer first (Ctrl+C), then paste its settings onto all of these' }),
       act('group', 'Group', groupSelection, { accent: true }),
       act('nul', 'Parent to new null', parentSelectionToNewNull, { accent: true }),
-      act('star', 'Save as preset…', () => promptSavePreset()),
+      act('bookmark', 'Save as preset…', () => promptSavePreset()),
       act('copy', 'Duplicate', () => { const made = ids.map((id) => duplicateClip(id)).filter(Boolean); if (made.length) { select(made[0].id); made.slice(1).forEach((d) => select(d.id, true)); commit(); } }),
       act('trash', 'Delete', () => { ids.forEach((id) => removeClip(id)); select(null); commit(); }),
       act('x', 'Clear selection', () => select(null))),
@@ -539,7 +539,7 @@ function renderEffects(c) {
       commit();
     };
     const head = el('div', { class: 'fx-head', onclick: () => { if (openFx.has(fx.id)) openFx.delete(fx.id); else openFx.add(fx.id); card.classList.toggle('collapsed'); } },
-      icon(collapsed ? 'next' : 'down', 14), en, el('span', { class: 'fx-name' }, fx.filter ? `${def.name} · ${fx.filter}` : def.name),
+      icon(collapsed ? 'next' : 'down', 14), en, el('span', { class: 'fx-name' }, (fx.filter || fx.filterExtra) ? `${def.name} · ${fx.filter || fx.filterExtra}` : def.name),
       btn('up', 'Move up', () => { if (i > 0) { c.effects.splice(i - 1, 0, c.effects.splice(i, 1)[0]); commit(); } }),
       btn('down', 'Move down', () => { if (i < c.effects.length - 1) { c.effects.splice(i + 1, 0, c.effects.splice(i, 1)[0]); commit(); } }),
       btn('copy', 'Duplicate', () => { const d = JSON.parse(JSON.stringify(fx)); d.id = newEffect(fx.type).id; c.effects.splice(i + 1, 0, d); commit(); }),

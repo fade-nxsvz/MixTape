@@ -67,6 +67,8 @@ function dropEl(id) {
   r.el.remove();
   els.delete(id);
 }
+// Let go of one clip's media element (used by throwaway renders such as preset thumbnails).
+export function releaseEl(id) { dropEl(id); }
 export function gcEls(validIds) { for (const id of [...els.keys()]) if (!validIds.has(id)) dropEl(id); }
 export function eachEl(fn) { for (const [id, r] of els) fn(id, r.el); }
 

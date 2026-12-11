@@ -307,7 +307,7 @@ async function drawSide() {
   const saved = (await listPresets()).filter((p) => p.type === 'graph');
   if (ticket !== barTicket) return;
   side.append(el('div', { class: 'ge-tools' },
-    el('button', { class: 'btn small', disabled: !S.length, title: 'Save the selected curve as a preset (Library › Presets › Graphs)', onclick: saveCurve }, icon('star', 13), 'Save'),
+    el('button', { class: 'btn small', disabled: !S.length, title: 'Save the selected curve as a preset (Library › Presets › Graphs)', onclick: saveCurve }, icon('bookmark', 13), 'Save'),
     saved.length ? (() => {
       const s = el('select', { class: 'ge-saved', title: 'Apply a saved curve to the selected stretches' }, el('option', { value: '' }, 'Saved curves…'), ...saved.map((p) => el('option', { value: p.id }, p.name)));
       s.addEventListener('change', () => { const p = saved.find((x) => x.id === s.value); if (p) applyCurveToSelection(p.curve); s.value = ''; });

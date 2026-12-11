@@ -59,7 +59,19 @@ export function applyFilter(name, intensity = 100) {
   const existing = clip.effects.find((fx) => fx.filter);
   const fx = newEffect('color_grade', { ...f.p, intensity });
   fx.filter = name;
-  if (existing) clip.effects[clip.effects.indexOf(existing)] = fx; else clip.effects.unshift(fx);
+  // a filter's extra effects (glow, sharpen, grain…) go right after its Color Grade; the last filter's extras are replaced
+  clip.effects = clip.effects.filter((e) => !e.filterExtra);
+  const at = existing ? clip.effects.indexOf(existing) : 0;
+  if (existing) clip.effects[at] = fx; else clip.effects.unshift(fx);
+  const k = intensity / 100;
+  // [type, params, keys scaled by Intensity, { pre: true } to sit before the Color Grade]
+  const make = ([type, params, scaled = []]) => {
+    const p = { ...params }; for (const key of scaled) p[key] = p[key] * k;
+    const e = newEffect(type, p); e.filterExtra = name; return e;
+  };
+  const list = f.fx || [];
+  clip.effects.splice(at + 1, 0, ...list.filter((x) => !(x[3] && x[3].pre)).map(make));
+  clip.effects.splice(at, 0, ...list.filter((x) => x[3] && x[3].pre).map(make));
   commit();
   emit('fxadded', { clip, fx });
 }
