@@ -24,6 +24,11 @@ fs.mkdirSync(out, { recursive: true });
 
 // 1. Electron runtime (English locale only)
 const dist = path.join(root, 'node_modules', 'electron', 'dist');
+if (!fs.existsSync(path.join(dist, 'electron.exe'))) {
+  // Electron fetches its runtime on first use rather than at npm install (fresh clones, CI)
+  log('downloading the Electron runtime');
+  execFileSync(process.execPath, [path.join(root, 'node_modules', 'electron', 'install.js')], { stdio: 'inherit' });
+}
 cp(dist, out, (src) => {
   const rel = path.relative(dist, src);
   if (rel.startsWith('locales' + path.sep) && !/en-US\.pak$/.test(rel)) return false;
