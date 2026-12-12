@@ -1,0 +1,123 @@
+# Builds the Windows installer and portable zip on GitHub's servers.
+#
+# - Push a tag like v0.9.1 (it must match "version" in package.json): builds,
+#   signs the installer if SignPath is set up, and makes a DRAFT release with
+#   the files attached. Check it on GitHub, then press Publish.
+# - Actions tab -> Build -> Run workflow: builds only; the files are under the
+#   run's "Artifacts".
+#
+# Code signing (SignPath Foundation) stays off until these are set in the repo
+# settings (Settings -> Secrets and variables -> Actions):
+#   secret    SIGNPATH_API_TOKEN
+#   variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG,
+#             SIGNPATH_POLICY_SLUG (usually "release-signing")
+# SignPath gives you these values once the project is accepted.
+
+name: Build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # create the draft release
+  actions: read     # SignPath reads the uploaded artifact
+
+env:
+  # ffmpeg / ffprobe bundled with the app: gyan.dev essentials build (GPLv3).
+  FFMPEG_VERSION: '9.1'
+  FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match package.json version $v" }
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Get ffmpeg
+        run: |
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          Invoke-WebRequest "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-$env:FFMPEG_VERSION-essentials_build.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:FFMPEG_SHA256) { throw "ffmpeg download hash mismatch: $hash" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\ffmpeg"
+          $src = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force vendor\ffmpeg | Out-Null
+          Copy-Item "$($src.FullName)\bin\ffmpeg.exe", "$($src.FullName)\bin\ffprobe.exe", "$($src.FullName)\LICENSE", "$($src.FullName)\README.txt" vendor\ffmpeg\
+          vendor\ffmpeg\ffmpeg.exe -hide_banner -version | Select-Object -First 1
+
+      - name: Build installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'   # signing is done by SignPath, not electron-builder
+        run: npm run dist
+
+      - name: Build portable zip
+        run: npm run portable
+
+      - name: Upload unsigned installer
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-unsigned
+          path: dist/*-Setup.exe
+          if-no-files-found: error
+
+      - name: Upload portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: dist/*-portable.zip
+          if-no-files-found: error
+
+      - name: Sign installer (SignPath)
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Pick release files
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          if (Test-Path signed) { Copy-Item signed\*.exe release\ } else { Copy-Item dist\*-Setup.exe release\ }
+          Copy-Item dist\*-portable.zip release\
+          Get-ChildItem release | ForEach-Object { "{0}  {1:N0} MB  {2}" -f $_.Name, ($_.Length / 1MB), (Get-FileHash $_.FullName).Hash }
+
+      - name: Upload signed installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-signed
+          path: release/*-Setup.exe
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: MixTape ${{ github.ref_name }}
+          files: release/*
