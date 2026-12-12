@@ -92,6 +92,15 @@ contextBridge.exposeInMainWorld('api', {
   findMedia: (items, dirs) => inv('media:find', items, dirs),
   locateMedia: (name, type) => inv('media:locate', name, type),
 
+  // updates (updater.js)
+  updateCheck: (opts) => inv('update:check', opts),
+  updateDownload: () => inv('update:download'),
+  updateCancel: () => inv('update:cancel'),
+  updateInstall: () => inv('update:install'),
+  updatePage: () => inv('update:page'),
+  updatePrefs: (patch) => inv('update:prefs', patch),
+  onUpdateProgress: (fn) => { const h = (e, p) => fn(p); ipcRenderer.on('update:progress', h); return () => ipcRenderer.removeListener('update:progress', h); },
+
   selftestReport: (r) => inv('selftest:report', r),
   selftestShot: (name) => inv('selftest:shot', name),
   selftestResize: (w, h) => inv('selftest:resize', w, h),

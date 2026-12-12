@@ -694,3 +694,10 @@ textarea.s3d-in { margin-bottom: 4px; resize: vertical; }
 .pack-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px; border-radius: var(--r-sm); cursor: pointer; }
 .pack-row:hover { background: var(--hover); }
 .pack-thumb { width: 40px; height: 24px; border-radius: var(--r-sm); background: var(--raised) center / cover no-repeat; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+
+/* updates (updates.js) */
+.update-note { position: fixed; right: 16px; bottom: 16px; z-index: 300; display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; background: var(--raised); border: 1px solid var(--accent); border-radius: var(--r); box-shadow: var(--shadow); font-size: 12.5px; }
+.update-modal { width: 520px; }
+.update-notes { white-space: pre-wrap; max-height: 40vh; overflow: auto; font-size: 12.5px; line-height: 1.5; background: var(--hover); border-radius: var(--r-sm); padding: 8px 10px; margin-bottom: 8px; }
+.update-modal .progress { margin: 6px 0 8px; }
+.update-auto { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-top: 6px; cursor: pointer; }

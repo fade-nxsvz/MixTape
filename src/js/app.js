@@ -11,6 +11,7 @@ import { importDialog, importPaths, queueScrubCopies } from './media.js';
 import { openExportDialog } from './exporter.js';
 import { initHome, showHome, createProject, openPath } from './home.js';
 import { initPacks, importPack, exportProjectPack, isPackPath } from './packs.js';
+import { initUpdates, checkForUpdates } from './updates.js';
 import { runSelfTest } from './selftest.js';
 import { copySelection, pasteClips, openPasteAttributes } from './clipboard.js';
 import { groupSelection, ungroupSelection } from './clipmenu.js';
@@ -94,6 +95,7 @@ function buildMenu() {
     item('Open session logs folder', '', openSessionLogs),
     el('div', { class: 'sep' }),
     item('Locate ffmpeg…', '', async () => { const r = await window.api.setFfmpeg(); updateBadge(); toast(r.ffmpeg ? `Using ${r.ffmpeg}` : 'ffmpeg still not found', r.ffmpeg ? 'ok' : 'error'); }),
+    item('Check for updates…', '', checkForUpdates),
   );
   btn.onclick = (e) => { e.stopPropagation(); menu.classList.toggle('hidden'); };
   document.addEventListener('click', () => menu.classList.add('hidden'));
@@ -238,7 +240,7 @@ async function boot() {
   initLayout();
   initSearch();
   updateBadge();
-  if (!new URLSearchParams(location.search).get('selftest')) { initSessionLog(); hookAppEvents(); }
+  if (!new URLSearchParams(location.search).get('selftest')) { initSessionLog(); hookAppEvents(); initUpdates(); }
   const name = document.getElementById('project-name');
   name.addEventListener('change', () => { if (state.project) { state.project.name = name.value.trim() || 'Untitled'; commit(); } });
   name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });

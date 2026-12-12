@@ -1,5 +1,5 @@
 // MixTape main process: window, local-file protocols, dialogs, project files, ffmpeg export.
-const { app, BrowserWindow, ipcMain, dialog, protocol, shell, session, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, shell, session, nativeImage, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -823,6 +823,7 @@ require('./tools.js')({ ipcMain, app, dialog, shell, getWin: () => win, getFfmpe
 require('./bgremove.js')({ ipcMain, app, dialog, nativeImage, getWin: () => win });
 require('./beatmodel.js')({ ipcMain, app, getWin: () => win });
 require('./packs.js')({ ipcMain, app, dialog, getWin: () => win });
+require('./updater.js')({ ipcMain, app, shell, net, getWin: () => win, readSettings, writeSettings, selftest: !!SELFTEST });
 // ---------- plugins (plugins.js): optional add-ons from %APPDATA%\MixTape\plugins ----------
 const pluginFiles = require('./plugins.js')({ ipcMain, app, dialog, shell, nativeImage, getWin: () => win, getFfmpeg: () => FFMPEG, getFfprobe: () => FFPROBE, readSettings, writeSettings, probeFile });
 

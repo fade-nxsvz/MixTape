@@ -22,6 +22,12 @@ This writes `dist\MixTape-<version>-portable\` and a `.zip` of it (about 240 MB)
 
 `npm run dist` builds an installer with electron-builder, also taking ffmpeg from `vendor\ffmpeg`.
 
+### Releases and updates
+
+Pushing a tag like `v1.0.0` (matching `version` in `package.json`) runs `.github/workflows/build.yml`. It builds the installer and the portable zip, signs the installer through SignPath when that is set up, and makes a draft GitHub release to check and publish.
+
+A few seconds after it starts, MixTape looks for a newer published release (turn this off in the update dialog; **Menu → Check for updates…** checks on demand). The installed copy downloads the new installer, checks it against the SHA-256 that GitHub lists for it, and runs it silently: MixTape closes and opens again updated. The portable copy only opens the release page. `updater.js` does this.
+
 ## Plugins
 
 Plugins add features that aren't part of MixTape itself. Each one is a folder with a `plugin.json` in `%APPDATA%\MixTape\plugins\`. When running from source, MixTape also looks in a `plugins\` folder next to `main.js`, which git ignores. A plugin can run code in the main process and add a tab to the library rail. `plugins.js` describes the format.
