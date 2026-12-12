@@ -6,6 +6,7 @@ import { renderManga } from './manga.js';
 import { EFFECTS, CATEGORIES } from './effects.js';
 import { FILTERS, ANIMS, TEXT_PRESETS } from './presets.js';
 import { SHAPE_LIST, SHAPE_DEFAULTS, shapeD } from './shapes.js';
+import { openPresetExport, importPack, locateMedia } from './packs.js';
 import { listPresets, insertPreset, deletePreset, promptSavePreset, presetGroup, saveCurvePreset, askText, refreshThumb } from './userpresets.js';
 import { importDialog, importPaths, addMediaClip } from './media.js';
 import { applyEffect, applyFilter, applyAnim, addTextClip, addShapeClip, addSolid, addAdjustment, addNull, addEmptyGroup, addCamera } from './ops.js';
@@ -155,11 +156,16 @@ function renderMedia(root) {
   items.forEach((m) => {
     const th = el('div', { class: 'mthumb', style: m.thumb ? { backgroundImage: `url(${m.thumb})` } : {} });
     if (!m.thumb) th.appendChild(icon(m.type === 'audio' ? 'audio' : 'image', 26));
-    if (m.type !== 'image') th.appendChild(el('span', { class: 'mdur' }, fmtShort(m.duration)));
-    if (m.scrubState === 'pending') th.appendChild(el('span', { class: 'mopt', title: 'Making a preview copy so scrubbing and frame steps are smooth. Export still uses the original.' }, 'OPTIMISING'));
+    if (m.type !== 'image' && !m.missing) th.appendChild(el('span', { class: 'mdur' }, fmtShort(m.duration)));
+    if (m.missing) {
+      // shared pack or moved file: the layers using it show a placeholder until it is found again
+      th.classList.add('missing');
+      th.appendChild(el('span', { class: 'mmissing', title: 'This file is not on this PC (or was moved). Its layers show a placeholder.' }, 'MISSING'));
+      th.appendChild(el('button', { class: 'mlocate', title: `Find ${m.name} on this PC`, onclick: (e) => { e.stopPropagation(); locateMedia(m); } }, icon('folder', 13), 'Locate…'));
+    } else if (m.scrubState === 'pending') th.appendChild(el('span', { class: 'mopt', title: 'Making a preview copy so scrubbing and frame steps are smooth. Export still uses the original.' }, 'OPTIMISING'));
     else if (used.get(m.id)) th.appendChild(el('span', { class: 'mused' }, 'Added'));
     th.appendChild(el('button', { class: 'madd', title: 'Add to timeline at playhead', onclick: (e) => { e.stopPropagation(); addMediaClip(m); } }, icon('plus', 14)));
-    if (m.type === 'video') {
+    if (m.type === 'video' && !m.missing) {
       // interpolate / enhance this file into a new media item
       const tool = (kind) => async (e) => {
         e.stopPropagation();
@@ -170,7 +176,7 @@ function renderMedia(root) {
         el('button', { title: 'Interpolate: make a smoother, higher frame rate (or slow-motion) copy', onclick: tool('interpolate') }, icon('wave', 13)),
         el('button', { title: 'Enhance: make a cleaner, upscaled copy', onclick: tool('enhance') }, icon('sparkle', 13))));
     }
-    if (m.type === 'image') {
+    if (m.type === 'image' && !m.missing) {
       th.appendChild(el('div', { class: 'mtools' },
         el('button', { title: 'Remove background: cut out the subject (or the background) with AI and brushes', onclick: async (e) => {
           e.stopPropagation();
@@ -178,7 +184,7 @@ function renderMedia(root) {
           openCutout({ path: m.path, name: m.name, saveLabel: 'Save and add to media', onSaved: (f) => importPaths([f]) });
         } }, icon('mask', 13))));
     }
-    const card = el('div', { class: 'media-card', draggable: 'true', title: m.path, ondblclick: () => addMediaClip(m) }, th, el('div', { class: 'mname' }, m.name));
+    const card = el('div', { class: 'media-card', draggable: 'true', title: m.missing ? `${m.name} (missing)` : m.path, ondblclick: () => addMediaClip(m) }, th, el('div', { class: 'mname' }, m.name));
     card.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-mixtape-media', m.id); e.dataTransfer.effectAllowed = 'copy'; });
     grid.appendChild(card);
   });
@@ -322,6 +328,7 @@ async function renderPresets(root) {
   const sub = ui.sub.presets;
   if (sub === 'Graphs') return renderCurvePresets(root);
   root.appendChild(el('button', { class: 'btn block accent', onclick: () => promptSavePreset() }, icon('bookmark', 16), 'Save selected layers as preset'));
+  root.appendChild(packButtons());
   root.appendChild(el('div', { class: 'hint' }, sub === 'Audio'
     ? 'Audio layers saved as presets land here: volume and its keyframes, fades, beats and every audio effect. Click one to add it at the playhead, or drag it onto the timeline.'
     : 'A preset keeps everything about a layer: effects, keyframes, animations, text and shape style, parents and groups. Click one to add it at the playhead, or drag it onto the timeline. Presets made only of audio layers are on the Audio tab.'));
@@ -350,6 +357,13 @@ async function renderPresets(root) {
   root.appendChild(grid);
 }
 
+// Share presets: export some to a .mtpack file, or add the ones from a pack someone sent.
+function packButtons() {
+  return el('div', { class: 'pack-btns' },
+    el('button', { class: 'btn ghost', title: 'Save presets to one .mtpack file to send to someone', onclick: () => openPresetExport() }, icon('export', 14), 'Export…'),
+    el('button', { class: 'btn ghost', title: 'Add the presets (or open the project) in a .mtpack file', onclick: () => importPack(null, { openProject: async (p) => (await import('./home.js')).openPath(p) }) }, icon('download', 14), 'Import pack…'));
+}
+
 // Saved curves: click one to give the stretches selected in the graph editor that shape.
 async function renderCurvePresets(root) {
   const ge = await import('./grapheditor.js');
@@ -358,6 +372,7 @@ async function renderCurvePresets(root) {
     const name = await askText('Save curve as preset', 'My curve');
     if (name) await saveCurvePreset(name, clip);
   } }, icon('bookmark', 16), 'Save copied curve as preset'));
+  root.appendChild(packButtons());
   root.appendChild(el('div', { class: 'hint' }, 'A curve is the shape of the motion between two keyframes. Save one from the graph editor (Save, or Copy then the button above). To use one, open the graph editor, select the stretch between two keyframes, then click a curve here.'));
   const holder = el('div', {}, el('div', { class: 'muted small' }, 'Loading…'));
   root.appendChild(holder);

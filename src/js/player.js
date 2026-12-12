@@ -81,7 +81,7 @@ function syncMedia(t, playing) {
     {
       if (c.kind !== 'video' && c.kind !== 'audio') return;
       const m = media(c.mediaId);
-      if (!m) return;
+      if (!m || m.missing) return; // a missing file is drawn as a placeholder and stays silent
       const el = SRC.mediaElFor(c, m);
       const S = SRC.sourceOf(c, m);
       const active = t >= info.from && t < info.to;

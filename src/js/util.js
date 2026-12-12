@@ -170,6 +170,10 @@ const ICONS = {
   square: '<rect x="4" y="4" width="16" height="16" rx="3"/>',
   sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
   wave: '<path d="M3 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/>',
+  // for plugin tabs: stems (bars split into layers), captions (speech bubble with lines), compress (arrows in)
+  stems: '<path d="M4 6h16M4 10h11M4 14h14M4 18h8"/>',
+  captions: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 11h4M13 11h4M7 15h7"/>',
+  compress: '<path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/>',
   mask: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="12" r="5" fill="currentColor" fill-opacity=".35"/>',
   graph: '<path d="M3 20h18M4 17c4 0 4-10 8-10s4 6 8 6"/><circle cx="4" cy="17" r="1.6"/><circle cx="20" cy="13" r="1.6"/>',
   snapshot: '<path d="M4 8h3.5l2-3h5l2 3H20v11H4z"/><circle cx="12" cy="13" r="3.5"/>',

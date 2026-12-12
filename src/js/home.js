@@ -5,6 +5,7 @@ import { el, icon, fmtShort, toast } from './util.js';
 import { bgPicker, defaultBg, setDefaultBg, isTransparentBg } from './bgpick.js';
 import { cycleTheme, themePref, themeLabel } from './theme.js';
 import { addFontFiles, isFontPath } from './fonts.js';
+import { importPack, isPackPath } from './packs.js';
 
 let onOpen = () => {};
 const homeEl = () => document.getElementById('home');
@@ -18,6 +19,9 @@ export function initHome(openEditor) {
   const open = document.getElementById('home-open');
   open.append(icon('folder', 14), el('span', {}, 'Open…'));
   open.onclick = openDialog;
+  const imp = el('button', { class: 'btn ghost', title: 'Open a project, or add presets, from a .mtpack file someone sent you' }, icon('download', 14), el('span', {}, 'Import pack…'));
+  imp.onclick = () => importPack(null, { openProject: openPath });
+  open.after(imp);
 
   const tb = document.getElementById('theme-btn-home');
   const paint = () => { tb.innerHTML = ''; tb.append(icon(themePref() === 'light' ? 'sun' : themePref() === 'system' ? 'contrast' : 'moon', 15)); tb.title = `Theme: ${themeLabel()} (click to change)`; };
@@ -85,6 +89,8 @@ function initDrop() {
     const all = [...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean);
     const fontFiles = all.filter(isFontPath);
     if (fontFiles.length) addFontFiles(fontFiles);
+    const pk = all.find(isPackPath);
+    if (pk) { importPack(pk, { openProject: openPath }); return; }
     const p = all.find((x) => !isFontPath(x));
     if (p) createFromClip(p);
   });

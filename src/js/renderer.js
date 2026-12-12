@@ -277,6 +277,7 @@ export class Renderer {
     if (clip.kind === 'video') {
       const m = mediaOf(clip.mediaId);
       if (!m) return null;
+      if (m.missing) { const c = SRC.placeholderFor(m, project.width, project.height); return { tex: this.staticTex(c), w: m.width || c.width, h: m.height || c.height }; }
       const el = SRC.mediaElFor(clip, m);
       let tex = this.texCache.get(clip.id);
       if (el.readyState >= 2 && el.videoWidth) {
@@ -291,6 +292,7 @@ export class Renderer {
     if (clip.kind === 'image') {
       const m = mediaOf(clip.mediaId);
       if (!m) return null;
+      if (m.missing) { const c = SRC.placeholderFor(m, project.width, project.height); return { tex: this.staticTex(c), w: m.width || c.width, h: m.height || c.height }; }
       const img = SRC.imageFor(m);
       if (!img.complete || !img.naturalWidth) return null;
       return { tex: this.staticTex(img), w: img.naturalWidth, h: img.naturalHeight };

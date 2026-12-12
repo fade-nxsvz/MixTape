@@ -227,7 +227,7 @@ export function getPeaks(mediaId) { return peaks.get(mediaId) || null; }
 export function loadPeaks(mediaId, onDone) {
   if (peaks.has(mediaId) || pending.has(mediaId)) return;
   const m = mediaById(mediaId);
-  if (!m) return;
+  if (!m || m.missing) return;
   const job = (async () => {
     const res = await fetch(mediaUrl(m.proxy || m.path));
     const len = Number(res.headers.get('content-length') || 0);

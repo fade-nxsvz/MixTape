@@ -106,6 +106,36 @@ export function imageFor(m) {
   }
   return img;
 }
+// A file was located again (packs.js): load it afresh.
+export function forgetMedia(id) { images.delete(id); placeholders.delete(id); }
+
+// What a missing file shows on the canvas: a striped card at the media's own size with its name on it.
+const placeholders = new Map(); // mediaId -> canvas
+// content colours: the card is part of the picture (and of an export), so it looks the same in both themes
+const PH = { bg: '#26262c', stripe: 'rgba(255,255,255,.06)', mark: '#e0a03a', name: 'rgba(255,255,255,.8)', hint: 'rgba(255,255,255,.45)' }; // content colour
+export function placeholderFor(m, fallbackW = 1280, fallbackH = 720) {
+  let cv = placeholders.get(m.id);
+  if (cv) return cv;
+  let w = m.width || fallbackW; let h = m.height || fallbackH;
+  const k = Math.min(1, 1280 / Math.max(w, h)); w = Math.max(64, Math.round(w * k)); h = Math.max(64, Math.round(h * k));
+  cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const g = cv.getContext('2d');
+  g.fillStyle = PH.bg; g.fillRect(0, 0, w, h);
+  g.strokeStyle = PH.stripe; g.lineWidth = Math.max(6, w / 40);
+  for (let x = -h; x < w; x += g.lineWidth * 3) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + h, 0); g.stroke(); }
+  g.strokeStyle = PH.mark; g.lineWidth = Math.max(2, Math.round(Math.min(w, h) / 120)); g.strokeRect(g.lineWidth / 2, g.lineWidth / 2, w - g.lineWidth, h - g.lineWidth);
+  const fs = Math.max(12, Math.round(Math.min(w, h) / 14));
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = PH.mark; g.font = `600 ${fs}px system-ui, sans-serif`;
+  g.fillText('Missing media', w / 2, h / 2 - fs * 0.8, w * 0.9);
+  g.fillStyle = PH.name; g.font = `${Math.round(fs * 0.7)}px system-ui, sans-serif`;
+  g.fillText(m.name || 'file', w / 2, h / 2 + fs * 0.4, w * 0.9);
+  g.fillStyle = PH.hint; g.font = `${Math.round(fs * 0.55)}px system-ui, sans-serif`;
+  g.fillText('Locate it in Media', w / 2, h / 2 + fs * 1.3, w * 0.9);
+  placeholders.set(m.id, cv);
+  return cv;
+}
+
 // Put an already loaded picture in the cache (used by the effect previews' sample scenes).
 export function setImage(id, img) { images.set(id, img); }
 export function imageReady(m) {

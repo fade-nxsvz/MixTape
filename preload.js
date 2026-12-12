@@ -84,6 +84,13 @@ contextBridge.exposeInMainWorld('api', {
   pickOutput: (s) => inv('tools:pickOutput', s),
   openGenerated: () => inv('tools:openGenerated'),
   exists: (p) => inv('fs:exists', p),
+  // packs (packs.js): projects and presets shared without their media
+  packSaveDialog: (name) => inv('pack:saveDialog', name),
+  packOpenDialog: () => inv('pack:openDialog'),
+  packWrite: (file, json) => inv('pack:write', file, json),
+  packRead: (file) => inv('pack:read', file),
+  findMedia: (items, dirs) => inv('media:find', items, dirs),
+  locateMedia: (name, type) => inv('media:locate', name, type),
 
   selftestReport: (r) => inv('selftest:report', r),
   selftestShot: (name) => inv('selftest:shot', name),

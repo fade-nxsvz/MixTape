@@ -228,6 +228,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 14px; height: 14px; c
 .media-card .mname { font-size: 11px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
 .media-card .mused { position: absolute; left: 3px; top: 3px; font-size: 10px; background: var(--scrim); color: var(--on-clip); padding: 0 4px; border-radius: var(--r-sm); }
 .media-card .mopt { position: absolute; left: 3px; top: 3px; font-size: 9.5px; background: var(--accent); color: var(--on-accent); padding: 0 4px; border-radius: var(--r-sm); letter-spacing: .03em; }
+.media-card .mthumb.missing { outline: 1px dashed var(--warn); outline-offset: -1px; }
+.media-card .mmissing { position: absolute; left: 3px; top: 3px; font-size: 9.5px; background: var(--warn); color: var(--bg); padding: 0 4px; border-radius: var(--r-sm); letter-spacing: .03em; font-weight: 600; }
+.media-card .mlocate { position: absolute; left: 50%; bottom: 4px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 7px; border: none; border-radius: var(--r-sm); background: var(--accent); color: var(--on-accent); cursor: pointer; white-space: nowrap; }
 .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 7px; }
 .tile { background: var(--raised); border: 1px solid var(--line); border-radius: var(--r); cursor: pointer; overflow: hidden; display: flex; flex-direction: column; }
 .tile:hover { border-color: var(--accent); }
@@ -681,3 +684,13 @@ textarea.s3d-in { margin-bottom: 4px; resize: vertical; }
 #gizmo .pin-dot { fill: var(--gizmo-anchor); stroke: var(--gizmo-edge); stroke-width: 1; pointer-events: all; cursor: grab; }
 #gizmo .pin-dot.moved { fill: var(--accent); }
 #gizmo .pin-link { stroke: var(--gizmo-anchor); stroke-width: 1; stroke-dasharray: 3 2; pointer-events: none; }
+
+/* packs (packs.js): sharing presets and projects */
+.pack-btns { display: flex; gap: 6px; margin: 6px 0 2px; }
+.pack-btns .btn { flex: 1; justify-content: center; }
+.pack-hint { padding: 0 16px; }
+.pack-list { max-height: 52vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; min-width: 380px; }
+.pack-group { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 8px 0 2px; }
+.pack-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px; border-radius: var(--r-sm); cursor: pointer; }
+.pack-row:hover { background: var(--hover); }
+.pack-thumb { width: 40px; height: 24px; border-radius: var(--r-sm); background: var(--raised) center / cover no-repeat; display: inline-flex; align-items: center; justify-content: center; flex: none; }

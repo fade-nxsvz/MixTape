@@ -39,7 +39,7 @@ function audioSegments() {
   walkTimed((c, info) => {
     if (info.muted || info.hidden || c.muted || remapped(c) || volumeMax(c) <= 0 || info.to <= info.from) return; // remapped clips are silent
     const m = media(c.mediaId);
-    if (!m) return;
+    if (!m || m.missing) return; // a placeholder is silent
     if (c.kind === 'audio' || (c.kind === 'video' && m.hasAudio)) {
       const cut = info.from - info.start; // part hidden by a group's start
       const a = cut; const b = info.to - info.start; // the exported part, in clip time
@@ -58,7 +58,7 @@ async function prepareFrame(t) {
     if (info.hidden || t < info.from || t >= info.to) return;
     if (c.kind === 'scene3d') { waits.push(loadS3D().then(() => S3D.ready(c))); return; }
     const m = media(c.mediaId);
-    if (!m) return;
+    if (!m || m.missing) return;
     if (c.kind === 'video') {
       const v = SRC.mediaElFor(c, m);
       if (!v.paused) v.pause();

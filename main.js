@@ -176,6 +176,9 @@ function proxyDir() { return path.join(app.getPath('userData'), 'proxies'); }
 ipcMain.handle('app:info', () => ({
   ffmpeg: FFMPEG, ffprobe: FFPROBE, userData: app.getPath('userData'), projectsDir: projectsDir(),
   version: app.getVersion(), platform: process.platform,
+  // where a shared pack's media is looked for by name (packs.js), after the pack's own folder
+  mediaDirs: ['videos', 'pictures', 'music', 'downloads', 'desktop'].map((k) => { try { return app.getPath(k); } catch { return null; } }).filter(Boolean)
+    .concat(path.join(app.getPath('documents'), 'MixTape')),
 }));
 ipcMain.handle('app:setFfmpeg', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Locate ffmpeg executable', properties: ['openFile'], filters: [{ name: 'ffmpeg', extensions: process.platform === 'win32' ? ['exe'] : ['*'] }] });
@@ -819,6 +822,7 @@ require('./tools.js')({ ipcMain, app, dialog, shell, getWin: () => win, getFfmpe
 // ---------- background removal (bgremove.js) ----------
 require('./bgremove.js')({ ipcMain, app, dialog, nativeImage, getWin: () => win });
 require('./beatmodel.js')({ ipcMain, app, getWin: () => win });
+require('./packs.js')({ ipcMain, app, dialog, getWin: () => win });
 // ---------- plugins (plugins.js): optional add-ons from %APPDATA%\MixTape\plugins ----------
 const pluginFiles = require('./plugins.js')({ ipcMain, app, dialog, shell, nativeImage, getWin: () => win, getFfmpeg: () => FFMPEG, getFfprobe: () => FFPROBE, readSettings, writeSettings, probeFile });
 

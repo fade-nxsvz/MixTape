@@ -35,7 +35,7 @@ fs.renameSync(path.join(out, 'electron.exe'), path.join(out, 'MixTape.exe'));
 // 2. the app
 const app = path.join(out, 'resources', 'app');
 fs.mkdirSync(app, { recursive: true });
-for (const f of ['main.js', 'preload.js', 'plugins.js', 'tools.js', 'bgremove.js', 'beatmodel.js', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md']) cp(path.join(root, f), path.join(app, f));
+for (const f of ['main.js', 'preload.js', 'plugins.js', 'tools.js', 'bgremove.js', 'beatmodel.js', 'packs.js', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md']) cp(path.join(root, f), path.join(app, f));
 cp(path.join(root, 'src'), path.join(app, 'src'));
 const appPkg = { name: pkg.name, productName: pkg.productName, version: pkg.version, description: pkg.description, main: pkg.main, license: pkg.license, dependencies: pkg.dependencies };
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify(appPkg, null, 2));

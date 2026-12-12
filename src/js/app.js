@@ -9,7 +9,8 @@ import { initInspector } from './inspector.js';
 import { markBeat } from './beatedit.js';
 import { importDialog, importPaths, queueScrubCopies } from './media.js';
 import { openExportDialog } from './exporter.js';
-import { initHome, showHome, createProject } from './home.js';
+import { initHome, showHome, createProject, openPath } from './home.js';
+import { initPacks, importPack, exportProjectPack, isPackPath } from './packs.js';
 import { runSelfTest } from './selftest.js';
 import { copySelection, pasteClips, openPasteAttributes } from './clipboard.js';
 import { groupSelection, ungroupSelection } from './clipmenu.js';
@@ -73,6 +74,9 @@ function buildMenu() {
     item('Save', 'save', async () => { await updateThumb(); await saveProject(); toast('Saved', 'ok'); }),
     item('Save as…', 'saveAs', saveAs),
     item('Export…', 'export', openExportDialog),
+    el('div', { class: 'sep' }),
+    item('Export project as pack…', '', () => exportProjectPack()),
+    item('Import pack…', '', () => importPack(null, { openProject: openPath })),
     el('div', { class: 'sep' }),
     item('Undo', 'undo', undo), item('Redo', 'redo', redo),
     item('Keyboard shortcuts…', '', () => openShortcuts()),
@@ -194,8 +198,10 @@ function dragDrop() {
     depth = 0; ov.classList.add('hidden');
     if (!state.project || !isFiles(e)) return;
     const all = [...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean);
-    const fontFiles = all.filter(isFontPath); const paths = all.filter((p) => !isFontPath(p));
+    const packs = all.filter(isPackPath);
+    const fontFiles = all.filter(isFontPath); const paths = all.filter((p) => !isFontPath(p) && !isPackPath(p));
     if (fontFiles.length) await addFontFiles(fontFiles);
+    for (const pk of packs) await importPack(pk, { openProject: openPath });
     if (paths.length) { showTab('media'); await importPaths(paths); }
   });
 }
@@ -220,6 +226,7 @@ async function boot() {
   document.getElementById('export-btn').onclick = openExportDialog;
   buildMenu();
   initLibrary();
+  initPacks();
   initTimeline();
   initInspector();
   initPlayer(document.getElementById('canvas'), document.getElementById('stage'));
