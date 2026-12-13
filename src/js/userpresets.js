@@ -32,7 +32,8 @@ async function filePeaks(file) {
   let out = null;
   try {
     const res = await fetch(mediaUrl(file));
-    if (res.ok && Number(res.headers.get('content-length') || 0) <= 200 * 1024 * 1024) {
+    if (!res.ok || Number(res.headers.get('content-length') || 0) > 200 * 1024 * 1024) { if (res.body) res.body.cancel().catch(() => {}); } // too big: stop the download
+    else {
       const audio = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await res.arrayBuffer());
       const per = 100; const n = Math.ceil(audio.duration * per); const step = audio.sampleRate / per;
       const ch = []; for (let c = 0; c < Math.min(2, audio.numberOfChannels); c++) ch.push(audio.getChannelData(c));

@@ -231,7 +231,9 @@ export function loadPeaks(mediaId, onDone) {
   const job = (async () => {
     const res = await fetch(mediaUrl(m.proxy || m.path));
     const len = Number(res.headers.get('content-length') || 0);
-    if (len > 400 * 1024 * 1024) return; // too big to decode in memory
+    // Too big to decode in memory: stop the download and remember, so the next redraw doesn't start another.
+    // (An unread, uncancelled response kept filling memory: about 110 MB per project open with a 1 GB video.)
+    if (len > 400 * 1024 * 1024) { res.body && res.body.cancel().catch(() => {}); peaks.set(mediaId, null); return; }
     const buf = await res.arrayBuffer();
     actx = actx || new OfflineAudioContext(1, 1, 44100);
     const audio = await actx.decodeAudioData(buf);
@@ -249,6 +251,6 @@ export function loadPeaks(mediaId, onDone) {
     }
     peaks.set(mediaId, out);
     onDone && onDone();
-  })().catch((e) => console.warn('waveform', e)).finally(() => pending.delete(mediaId));
+  })().catch((e) => { console.warn('waveform', e); peaks.set(mediaId, null); }).finally(() => pending.delete(mediaId)); // no retry on every redraw
   pending.set(mediaId, job);
 }

@@ -22,7 +22,7 @@ const NB = 16; // coarse spectrum bands for harmony changes
 export async function decodeMono(url, sr = SR) {
   const res = await fetch(url);
   const len = Number(res.headers.get('content-length') || 0);
-  if (len > 600 * 1024 * 1024) throw new Error('This file is too large to analyse.');
+  if (len > 600 * 1024 * 1024) { if (res.body) res.body.cancel().catch(() => {}); throw new Error('This file is too large to analyse.'); }
   const buf = await res.arrayBuffer();
   const audio = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(buf);
   const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(audio.duration * sr)), sr);

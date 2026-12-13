@@ -64,6 +64,8 @@ function dropEl(id) {
   const r = els.get(id);
   if (!r) return;
   try { r.el.pause(); r.el.removeAttribute('src'); r.el.load(); } catch { /* ignore */ }
+  // its preview audio chain (player.js gainFor) must be taken apart, or it keeps the element alive
+  if (r.el._chain) { r.el._chain.dispose(); r.el._chain = null; r.el._gain = null; }
   r.el.remove();
   els.delete(id);
 }

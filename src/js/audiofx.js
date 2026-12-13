@@ -131,6 +131,7 @@ export function buildPreviewChain(ctx, src) {
     pitchWanted = true;
     loadWorklet(ctx).then((ok) => {
       if (!ok) return;
+      if (chain.dead) return;
       pitchNode = new AudioWorkletNode(ctx, 'mixtape-pitch', { outputChannelCount: [2] });
       pre.disconnect(); pre.connect(pitchNode).connect(hp);
       if (chain.fx) chain.update(chain.fx);
@@ -139,6 +140,17 @@ export function buildPreviewChain(ctx, src) {
   const chain = {
     gain: master,
     fx: null,
+    // Take the chain apart when its media element is dropped. A connected chain (with its running oscillator)
+    // keeps itself, the element and the element's decoder alive for good, which leaked ~200 MB per project reopen.
+    dispose() {
+      if (chain.dead) return;
+      chain.dead = true;
+      try { lfo.stop(); } catch { /* never started */ }
+      for (const n of [src, pre, hp, lp, bass, mid, treb, shaper, comp, compOut, sum, dry, wet, conv, delay, fb, echoWet, split, gl, gr, merge, lfo, lfoL, lfoR, master, pitchNode]) {
+        if (n) try { n.disconnect(); } catch { /* not connected */ }
+      }
+      conv.buffer = null; shaper.curve = null;
+    },
     update(fx) {
       chain.fx = fx;
       const r = pitchRatio(fx);
