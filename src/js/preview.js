@@ -276,8 +276,7 @@ function drawMasks(c, M, mk) {
   if (!masks.length || state.maskEditOff) return;
   const S = screenOf(c);
   if (!S) return;
-  const P = state.project;
-  const o = M.to([-P.width / 2, -P.height / 2]);
+  const o = M.to([0, 0]); // layer matrices measure from the canvas centre
   const toScreen = mul([M.k, 0, 0, M.k, o[0], o[1]], S.m); // layer px -> stage px
   const lt = ltOf(c);
   for (const m of masks) {
