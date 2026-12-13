@@ -248,6 +248,8 @@ ipcMain.handle('media:proxy', async (e, file) => {
 });
 
 // the window's own background follows the interface theme (no flash of the wrong colour at start)
+// Settings → Plugins: restart so newly installed plugins load (the page saves the project first).
+ipcMain.handle('app:relaunch', () => { app.relaunch(); setTimeout(() => app.quit(), 100); return true; });
 ipcMain.handle('app:theme', (e, theme) => {
   const t = theme === 'light' ? 'light' : 'dark';
   const s = readSettings();

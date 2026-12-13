@@ -40,6 +40,7 @@ export const ACTIONS = [
   { id: 'toggleDrawer', label: 'Show or hide the library drawer', keys: ['Ctrl+B'], group: 'View' },
   { id: 'cycleTheme', label: 'Switch theme (dark, light, system)', keys: [], group: 'View' },
   ...['Media', 'Audio', 'Text', 'Shapes', 'Elements', 'Effects', 'Transitions', 'Filters', 'Adjust', 'Presets'].map((n, i) => ({ id: `railTab${i + 1}`, label: `Library: ${n}`, keys: [`Alt+${(i + 1) % 10}`], group: 'View' })),
+  { id: 'settings', label: 'Settings', keys: ['Ctrl+,'], group: 'File' },
   { id: 'save', label: 'Save', keys: ['Ctrl+S'], group: 'File' },
   { id: 'saveAs', label: 'Save as', keys: ['Ctrl+Shift+S'], group: 'File' },
   { id: 'export', label: 'Export', keys: ['Ctrl+E'], group: 'File' },
@@ -81,11 +82,12 @@ export function actionFor(e) {
   return c ? lookup.get(c) || null : null;
 }
 
-// ---------- the editor window ----------
-export function openShortcuts(onChange) {
+// ---------- the editor ----------
+// The shortcut list, for the Settings page or its own window. While it waits for keys it takes the keyboard;
+// destroy() lets go.
+export function shortcutsEditor() {
   let listening = null; // { id, idx } while waiting for a key
-  const body = el('div', { class: 'modal-body sc-body' });
-  const close = () => { window.removeEventListener('keydown', onKey, true); back.remove(); if (onChange) onChange(); };
+  const body = el('div', { class: 'sc-body' });
   const draw = () => {
     body.innerHTML = '';
     let group = '';
@@ -114,8 +116,8 @@ export function openShortcuts(onChange) {
     }
   };
   const onKey = (e) => {
-    if (!listening) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } return; }
-    e.preventDefault(); e.stopPropagation();
+    if (!listening) return;
+    e.preventDefault(); e.stopImmediatePropagation(); // the key is ours: Escape here must not also close the window
     if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey) { listening = null; draw(); return; } // Escape cancels
     const c = comboOf(e);
     if (!c) return; // a modifier on its own: keep waiting for the key
@@ -132,15 +134,30 @@ export function openShortcuts(onChange) {
     save(); listening = null; draw();
   };
   window.addEventListener('keydown', onKey, true);
+  draw();
+  return {
+    node: body,
+    listening: () => !!listening,
+    resetAll: () => { resetShortcuts(); listening = null; draw(); toast('Shortcuts reset to the defaults'); },
+    destroy: () => window.removeEventListener('keydown', onKey, true),
+  };
+}
+
+// ---------- its own window ----------
+export function openShortcuts(onChange) {
+  const ed = shortcutsEditor();
+  const body = el('div', { class: 'modal-body' }, ed.node);
+  const onEsc = (e) => { if (e.key === 'Escape' && !e.defaultPrevented && !ed.listening()) { e.preventDefault(); e.stopPropagation(); close(); } };
+  const close = () => { ed.destroy(); window.removeEventListener('keydown', onEsc, true); back.remove(); if (onChange) onChange(); };
+  window.addEventListener('keydown', onEsc, true);
   const modal = el('div', { class: 'modal sc-modal' },
     el('div', { class: 'modal-head', title: 'Click a shortcut and press the new keys (Escape cancels). + adds a second shortcut. A combo used elsewhere moves here.' }, 'Keyboard shortcuts', el('button', { class: 'icon-btn', onclick: close }, icon('x', 16))),
     body,
     el('div', { class: 'modal-foot' },
-      el('button', { class: 'btn', onclick: () => { resetShortcuts(); draw(); toast('Shortcuts reset to the defaults'); } }, 'Reset all'),
+      el('button', { class: 'btn', onclick: ed.resetAll }, 'Reset all'),
       el('button', { class: 'btn primary', onclick: close }, 'Done')));
   const back = el('div', { class: 'modal-back' }, modal);
   back.addEventListener('pointerdown', (e) => { if (e.target === back) close(); });
   document.getElementById('modal-root').appendChild(back);
-  draw();
   return { close, body };
 }

@@ -30,7 +30,7 @@ A few seconds after it starts, MixTape looks for a newer published release (turn
 
 ## Plugins
 
-Plugins add features that aren't part of MixTape itself. Each one is a folder with a `plugin.json` in `%APPDATA%\MixTape\plugins\`. When running from source, MixTape also looks in a `plugins\` folder next to `main.js`, which git ignores. A plugin can run code in the main process and add a tab to the library rail. `plugins.js` describes the format.
+Plugins add features that aren't part of MixTape itself. Each one is a folder with a `plugin.json` in `%APPDATA%\MixTape\plugins\`. Settings → Plugins installs one from a .zip or a folder and restarts MixTape to load it. When running from source, MixTape also looks in a `plugins\` folder next to `main.js`, which git ignores. A plugin can run code in the main process and add a tab to the library rail. `plugins.js` describes the format.
 
 A plugin runs with the same rights as MixTape: install only plugins you trust.
 
@@ -115,7 +115,9 @@ MixTape is free software: you can redistribute it and/or modify it under the ter
 - **Inspector**: a header with the layer's name, paste attributes, parent link and keyframe all / previous / next. A find box filters every row in every tab. Star a row to pin it to the top for that kind of layer; section titles fold.
 - **Sliders** are rulers: drag sideways and the marks slide under the green line. Shift for fine steps, Alt for big ones, double-click to reset. Value boxes: drag to change, click to type.
 - **Timeline**: dragging the playhead past the edge jumps the view 75% that way (Preferences → Scrub past the edge → Scroll smoothly for the old way). The strip under the toolbar shows the whole project; drag its window to pan, its edges to zoom. `\` zooms to fit, Shift+`\` to the selected layers. The small slider at the right end of the toolbar makes tracks taller or shorter (50–300 %); it sticks at 100 %, and clicking its icon or double-clicking it goes back there.
-- **Theme**: dark, light or same as Windows, from the sun / moon button or Preferences.
+- **Settings** (the gear on the home screen or in the editor's top bar, Menu → Settings…, or Ctrl+,): one page with every app setting. Appearance, editing preferences, keyboard shortcuts, importing and exporting packs, plugins (install from a .zip or a folder, remove, restart to load) and updates.
+- **Theme**: dark, light or same as Windows, from the sun / moon button or Settings.
+- **UI look** (Settings → Appearance, or Details → Look): six looks that change type, corners, accent colour and a few layouts while keeping everything in the same place. Studio (the default), Soft (rounded, picture-card shelf, labelled rail), Cassette (warm amber, new-tape column on the right), Compact (tight rows), Ink (black and white) and Neon (pink with a glow). Each works in dark and light. **Interface size** zooms the whole window from 90% to 125%.
 
 ## Preview copies
 

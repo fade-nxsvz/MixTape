@@ -21,7 +21,8 @@ import { initLayout, setDrawerOpen, drawerOpen } from './layout.js';
 import { initSearch, openSearch } from './search.js';
 import { initFonts, addFontFiles, isFontPath } from './fonts.js';
 import { initSessionLog, hookAppEvents, sessionLogOn, setSessionLog, openSessionLogs } from './sessionlog.js';
-import { actionFor, keyLabel, openShortcuts } from './shortcuts.js';
+import { actionFor, keyLabel } from './shortcuts.js';
+import { openSettings } from './settings.js';
 
 function openEditor() {
   document.getElementById('home').classList.add('hidden');
@@ -80,7 +81,8 @@ function buildMenu() {
     item('Import pack…', '', () => importPack(null, { openProject: openPath })),
     el('div', { class: 'sep' }),
     item('Undo', 'undo', undo), item('Redo', 'redo', redo),
-    item('Keyboard shortcuts…', '', () => openShortcuts()),
+    item('Settings…', 'settings', () => openSettings()),
+    item('Keyboard shortcuts…', '', () => openSettings('keys')),
     el('div', { class: 'sep' }),
     item('Interpolate a video…', '', async () => (await import('./aitools.js')).openToolDialog('interpolate', { doneLabel: 'Add to media', onDone: (r) => importPaths([r.output]) })),
     item('Enhance a video…', '', async () => (await import('./aitools.js')).openToolDialog('enhance', { doneLabel: 'Add to media', onDone: (r) => importPaths([r.output]) })),
@@ -185,6 +187,7 @@ const ACTION_RUN = {
   search: () => openSearch(),
   toggleDrawer: () => setDrawerOpen(!drawerOpen()),
   cycleTheme: () => document.getElementById('theme-btn').click(),
+  settings: () => openSettings(),
 };
 libraryTabs().forEach((id, i) => { ACTION_RUN[`railTab${i + 1}`] = () => showTab(id); });
 
@@ -218,6 +221,10 @@ function topbar() {
   tb.onclick = () => { cycleTheme(); toast(`Theme: ${themeLabel()}`); };
   on('theme', paint);
   paint();
+  const sb = document.getElementById('settings-btn');
+  sb.append(icon('gear', 15));
+  sb.onclick = () => openSettings();
+  on('prefs', updateBadge);
 }
 
 async function boot() {

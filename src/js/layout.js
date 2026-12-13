@@ -3,19 +3,21 @@
 // gives way first; the inspector never gets narrower than 260 px.
 import { clamp } from './util.js';
 import { layoutCanvas } from './player.js';
+import { on } from './state.js';
 
 const KEY = 'mixtape.layout';
 const DEF = { drawerW: 240, inspW: 320, tlH: 300, drawerOpen: true, railTab: 'media' };
 export const layoutState = (() => { try { return { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return { ...DEF }; } })();
 function save() { localStorage.setItem(KEY, JSON.stringify(layoutState)); }
 
-const RAIL = 44; const RESIZERS = 8; const MIN_PREVIEW = 360; const MIN_INSP = 260;
+const RESIZERS = 8; const MIN_PREVIEW = 360; const MIN_INSP = 260;
 
 export function applyLayout() {
   const root = document.documentElement;
   const drawer = document.getElementById('drawer');
   if (!drawer) return;
   const W = window.innerWidth; const H = window.innerHeight;
+  const RAIL = parseFloat(getComputedStyle(root).getPropertyValue('--rail-w')) || 44; // the look can widen the rail
   let insp = clamp(layoutState.inspW, MIN_INSP, 600);
   let drawerW = clamp(layoutState.drawerW, 180, 520);
   let open = layoutState.drawerOpen;
@@ -54,5 +56,6 @@ export function initLayout() {
   dragResizer('insp-resizer', 'x', (d, s) => { layoutState.inspW = clamp(s.inspW - d, MIN_INSP, 600); });
   dragResizer('row-resizer', 'y', (d, s) => { layoutState.tlH = clamp(s.tlH - d, 140, window.innerHeight - 252); });
   window.addEventListener('resize', applyLayout);
+  on('theme', () => requestAnimationFrame(applyLayout)); // a new look can change the rail's width
   applyLayout();
 }

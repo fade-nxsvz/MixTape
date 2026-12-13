@@ -1,10 +1,12 @@
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 
 const inv = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
 
 contextBridge.exposeInMainWorld('api', {
   info: () => inv('app:info'),
   setThemeBg: (t) => inv('app:theme', t),
+  setZoom: (f) => webFrame.setZoomFactor(Math.min(1.5, Math.max(0.75, Number(f) || 1))),
+  relaunch: () => inv('app:relaunch'),
   setFfmpeg: () => inv('app:setFfmpeg'),
   reveal: (p) => inv('shell:reveal', p),
   pathForFile: (f) => webUtils.getPathForFile(f),
@@ -27,6 +29,10 @@ contextBridge.exposeInMainWorld('api', {
 
   // plugins (plugins.js): a plugin's page code can only reach "plugin:" channels
   listPlugins: () => inv('plugins:list'),
+  pluginPick: (kind) => inv('plugins:pick', kind),
+  pluginInstall: (token) => inv('plugins:install', token),
+  pluginRemove: (id) => inv('plugins:remove', id),
+  pluginFolder: () => inv('plugins:folder'),
   pluginInvoke: (ch, ...a) => (typeof ch === 'string' && ch.startsWith('plugin:') ? inv(ch, ...a) : Promise.reject(new Error('Plugins can only use plugin: channels'))),
   onPlugin: (ch, cb) => {
     if (typeof ch !== 'string' || !ch.startsWith('plugin:')) throw new Error('Plugins can only use plugin: channels');

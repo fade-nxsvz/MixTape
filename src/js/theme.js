@@ -1,4 +1,4 @@
-// Interface theme: dark (near-black) or light, or follow Windows. Every interface colour is a CSS token in the
+// Interface theme: dark (near-black) or light, or follow Windows, plus a look and an interface size. Every interface colour is a CSS token in the
 // THEME block of styles.css; canvas drawing code reads the same tokens through tok(). Changing the theme emits 'theme'
 // so canvas drawers can repaint.
 import { emit } from './state.js';
@@ -13,9 +13,30 @@ export function effectiveTheme() {
   const p = themePref();
   return p === 'system' ? (mq.matches ? 'dark' : 'light') : p;
 }
+// Looks: the same layout dressed differently (type, corners, accent colour and a few home-screen and rail changes).
+// Each works with both dark and light. Their colours are in the THEME block of styles.css, the rest just below it.
+export const LOOKS = [
+  { id: 'studio', name: 'Studio', note: 'The default. Monospace type, teal, square corners, tapes in a list.' },
+  { id: 'soft', name: 'Soft', note: 'Rounded corners and Segoe UI in violet. Tapes show as picture cards and the side rail has labels.' },
+  { id: 'cassette', name: 'Cassette', note: 'Warm amber on brown-greys. Bigger tape labels, and the new-tape column moves to the right.' },
+  { id: 'compact', name: 'Compact', note: 'Blue, with tighter spacing and smaller rows, so more fits on a small screen.' },
+  { id: 'ink', name: 'Ink', note: 'Black and white with no accent colour. Thin dividers in place of boxes.' },
+  { id: 'neon', name: 'Neon', note: 'Hot pink on blue-blacks, with a soft glow on whatever is selected.' },
+];
+const LOOK_KEY = 'mixtape.look';
+export const lookPref = () => (LOOKS.some((l) => l.id === localStorage.getItem(LOOK_KEY)) ? localStorage.getItem(LOOK_KEY) : 'studio');
+export function setLookPref(v) { localStorage.setItem(LOOK_KEY, LOOKS.some((l) => l.id === v) ? v : 'studio'); apply(); }
+
+// Interface size: zooms the whole window (text, panels, icons), like Ctrl+plus in a browser.
+export const SIZES = [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']];
+const SIZE_KEY = 'mixtape.uiSize';
+export const sizePref = () => { const v = Number(localStorage.getItem(SIZE_KEY)); return SIZES.some(([f]) => f === v) ? v : 1; };
+export function setSizePref(v) { localStorage.setItem(SIZE_KEY, String(v)); if (window.api && window.api.setZoom) window.api.setZoom(sizePref()); }
+
 function apply() {
   const t = effectiveTheme();
   document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.look = lookPref();
   cache.clear();
   if (window.api && window.api.setThemeBg) window.api.setThemeBg(t);
   emit('theme', t);
@@ -32,6 +53,7 @@ export function initTheme() {
   if (started) return;
   started = true;
   apply();
+  if (sizePref() !== 1 && window.api && window.api.setZoom) window.api.setZoom(sizePref());
   mq.addEventListener('change', () => { if (themePref() === 'system') apply(); });
 }
 

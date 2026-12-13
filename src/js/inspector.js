@@ -15,7 +15,7 @@ import { SHAPE_LIST, SHAPE_INFO, SHAPE_DEFAULTS } from './shapes.js';
 import { showTab } from './library.js';
 import { newEffect } from './ops.js';
 import { fitFor, mediaPrefs, saveMediaPrefs, scrubPref, setScrubPref, clearScrubCopies } from './media.js';
-import { themePref, setThemePref } from './theme.js';
+import { themePref, setThemePref, LOOKS, lookPref, setLookPref } from './theme.js';
 import { customFonts, pickFontFiles } from './fonts.js';
 import { rippleOn, setRipple, returnOnStop, setReturnOnStop, edgeMode, setEdgeMode } from './editprefs.js';
 import { makeMask, MASK_MODES, MATTE_MODES, MASK_SHAPES } from './masks.js';
@@ -45,6 +45,8 @@ export function initInspector() {
   on('select', () => { build(); });
   on('project', () => build(true));
   on('load', () => build());
+  on('prefs', () => { if (state.project) build(true); }); // Settings closed: show its changes in Details
+  on('theme', () => { if (state.project && !selectedClip()) build(true); }); // the Theme and UI look boxes in Details
   // During playback, a layer without keyframes or time remapping shows the same values on every frame: skip the work.
   on('time', () => {
     if (state.playing) { const c = selectedClip(); if (c && !keyTimes(c).length && !remapped(c)) return; }
@@ -1050,7 +1052,8 @@ function renderDetails() {
       isTransparentBg(P.bg) ? el('div', { class: 'hint warn' }, 'Export as MOV (ProRes 4444) or WebM (VP9) to keep transparency.') : null),
     sect('Look',
       ((t) => fieldSelect('Theme', t, 'v', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as Windows']], () => setThemePref(t.v)))({ v: themePref() }),
-      el('div', { class: 'hint' }, 'Also the sun / moon button in the top bar and on the home screen.')),
+      ((l) => fieldSelect('UI look', l, 'v', LOOKS.map((x) => [x.id, x.name]), () => setLookPref(l.v)))({ v: lookPref() }),
+      el('div', { class: 'field-row' }, el('button', { class: 'btn small', title: 'Every app setting: looks, shortcuts, plugins, updates (Ctrl+,)', onclick: () => import('./settings.js').then((m) => m.openSettings()) }, 'All settings…'))),
     sect('Preview copies', ...previewCopyRows()),
     sect('Editor',
       fieldSelect('Slider speed', sens, 'v', SLIDER_SENS, () => { sliderPrefs.sens = Number(sens.v); }),      fieldSelect('Picture length', mediaPrefs, 'picLen', [['bar', 'Until the next bar start'], ['beat', 'Until the next beat'], ['5', '5 seconds']], saveMediaPrefs),

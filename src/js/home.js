@@ -6,6 +6,7 @@ import { bgPicker, defaultBg, setDefaultBg, isTransparentBg } from './bgpick.js'
 import { cycleTheme, themePref, themeLabel } from './theme.js';
 import { addFontFiles, isFontPath } from './fonts.js';
 import { importPack, isPackPath } from './packs.js';
+import { openSettings } from './settings.js';
 
 let onOpen = () => {};
 const homeEl = () => document.getElementById('home');
@@ -23,6 +24,10 @@ export function initHome(openEditor) {
   imp.onclick = () => importPack(null, { openProject: openPath });
   open.after(imp);
 
+  const sb = document.getElementById('settings-btn-home');
+  sb.append(icon('gear', 15));
+  sb.onclick = () => openSettings();
+
   const tb = document.getElementById('theme-btn-home');
   const paint = () => { tb.innerHTML = ''; tb.append(icon(themePref() === 'light' ? 'sun' : themePref() === 'system' ? 'contrast' : 'moon', 15)); tb.title = `Theme: ${themeLabel()} (click to change)`; };
   tb.onclick = cycleTheme;
@@ -38,10 +43,18 @@ export function initHome(openEditor) {
       el('span', { class: 'ac-text' }, el('span', { class: 'ac-ratio mono' }, a), el('span', { class: 'muted small' }, label))));
   });
   // background for new projects (remembered; each project can change its own in Details)
-  const hint = el('span', { class: 'muted small' });
-  const sayBg = (v) => { hint.textContent = isTransparentBg(v) ? 'Shows as a checkerboard. Export as MOV (ProRes 4444) or WebM (VP9) to keep the transparency.' : ''; };
-  sayBg(defaultBg());
-  row.after(el('div', { class: 'home-bg' }, el('span', { class: 'home-bg-label' }, 'Background'), bgPicker(defaultBg(), (v) => { setDefaultBg(v); sayBg(v); }), hint));
+  // (rebuilt when Settings closes, since it can change the same thing)
+  let bgRow = null;
+  const drawBg = () => {
+    const hint = el('span', { class: 'muted small' });
+    const sayBg = (v) => { hint.textContent = isTransparentBg(v) ? 'Shows as a checkerboard. Export as MOV (ProRes 4444) or WebM (VP9) to keep the transparency.' : ''; };
+    sayBg(defaultBg());
+    const next = el('div', { class: 'home-bg' }, el('span', { class: 'home-bg-label' }, 'Background'), bgPicker(defaultBg(), (v) => { setDefaultBg(v); sayBg(v); }), hint);
+    if (bgRow) bgRow.replaceWith(next); else row.after(next);
+    bgRow = next;
+  };
+  drawBg();
+  on('prefs', () => { drawBg(); document.getElementById('nt-hint').textContent = `Ctrl+N → ${lastAspect()}`; });
 
   const tools = document.getElementById('tool-row');
   const tool = (ic, title, text, run) => el('button', { class: 'tool-card', title: text, onclick: run },
@@ -195,6 +208,7 @@ function initKeys() {
     if (inOther) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); createProject(lastAspect()); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); openDialog(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.code === 'Comma') { e.preventDefault(); openSettings(); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const list = shown(); if (!list.length) return;
