@@ -195,7 +195,7 @@ export function initTimeline() {
     e.stopPropagation();
     clearDropMarks();
     const r = innerEl.getBoundingClientRect();
-    const t = Math.max(0, (e.clientX - r.left - PAD) / state.zoom - ctxOffset());
+    const t = Math.max(0, frameSnap((e.clientX - r.left - PAD) / state.zoom) - ctxOffset());
     const row = rowAt(e.clientY);
     const presetId = e.dataTransfer.getData('application/x-mixtape-preset');
     if (presetId) { const { insertPresetById } = await import('./userpresets.js'); insertPresetById(presetId, t, row && row.track ? row.track.id : undefined); return; }
@@ -428,8 +428,9 @@ export function jumpBeat(dir) {
   const O = ctxOffset(); const eps = 1e-3;
   let pts = beatSnapPoints(null);
   if (!pts.length) for (const tr of ctxTracks()) for (const c of tr.clips) pts.push(O + c.start, O + c.start + c.duration);
-  pts = [...new Set(pts.map((p) => Math.round(p * 1e4) / 1e4))].sort((a, b) => a - b);
-  const t = dir > 0 ? pts.find((x) => x > state.time + eps) : pts.reverse().find((x) => x < state.time - eps);
+  pts = [...new Set(pts.map((p) => Math.round(frameSnap(p) * 1e4) / 1e4))].sort((a, b) => a - b);
+  const now = frameSnap(state.time);
+  const t = dir > 0 ? pts.find((x) => x > now + eps) : pts.reverse().find((x) => x < now - eps);
   if (t !== undefined) { pause(); seek(t); }
 }
 export function duplicateSelected() { if (!state.sel) return; const c = duplicateClip(state.sel); if (c) { select(c.id); commit(); } }
@@ -773,7 +774,8 @@ function snapEdge(values, pts) {
   if (!state.snap) return { d: 0, at: null };
   const thr = 8 / state.zoom;
   let best = { d: 0, at: null, dist: thr };
-  for (const v of values) for (const p of pts) { const dist = Math.abs(p - v); if (dist < best.dist) best = { d: p - v, at: p, dist }; }
+  // with frame snap on, a beat or edge between two frames snaps to its nearest frame instead
+  for (const v of values) for (const p0 of pts) { const p = frameSnap(p0); const dist = Math.abs(p - v); if (dist < best.dist) best = { d: p - v, at: p, dist }; }
   return best;
 }
 function showSnap(at) {

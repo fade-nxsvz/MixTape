@@ -162,7 +162,7 @@ export function planExportFootage(o) {
     if (c.kind !== 'video' || info.hidden || info.to <= info.from) return;
     const m = media(c.mediaId);
     if (!m) return;
-    const speed = slowestRate(c);
+    const speed = slowestRate(c, 3 / (P.fps || 30)); // slowest stretch of 3 frames, not the instant a key stops on
     const src = m.fps || 30;
     const [r0, r1] = srcRange(c);
     const e = { c, m, from: Math.max(0, r0 - 0.2), to: Math.min(m.duration, r1 + 0.2), interp: null, enhance: null, notes: [], smooth: false };

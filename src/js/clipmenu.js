@@ -1,6 +1,7 @@
 // Right-click menu for layers on the timeline (and the layer actions it shares with keyboard shortcuts).
 import { state, findClip, select, commit, selection, enterGroup, splitClip, duplicateClip, removeClip, placeClip } from './state.js';
 import { copySelection, pasteClips, hasClipboard, hasAttrSource, openPasteAttributes } from './clipboard.js';
+import { copyKeys, pasteKeys, hasKeyClipboard } from './keyclip.js';
 import { promptSavePreset } from './userpresets.js';
 import { groupClips, ungroup, setParent, parentCandidates, makeNull } from './layers.js';
 import { el, icon, toast } from './util.js';
@@ -49,6 +50,8 @@ export function openClipMenu(x, y, clip) {
     item('copy', multi ? `Copy ${sel.length} layers` : 'Copy', () => copySelection(), { key: 'Ctrl+C' }),
     item('paste', 'Paste layers', () => pasteClips(), { key: 'Ctrl+V', disabled: !hasClipboard() }),
     item('paste', 'Paste attributes…', () => openPasteAttributes(), { key: 'Ctrl+Shift+V', disabled: !hasAttrSource() }),
+    item('diamond', 'Copy keyframes', () => copyKeys(), { key: 'Ctrl+Alt+C' }),
+    item('diamond', multi ? `Paste keyframes on ${sel.length} layers` : 'Paste keyframes at playhead', () => pasteKeys(), { key: 'Ctrl+Alt+V', disabled: !hasKeyClipboard() }),
     sep(),
     item('bookmark', multi ? 'Save layers as preset…' : 'Save as preset…', () => promptSavePreset()),
     sep(),

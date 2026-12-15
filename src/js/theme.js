@@ -14,14 +14,19 @@ export function effectiveTheme() {
   return p === 'system' ? (mq.matches ? 'dark' : 'light') : p;
 }
 // Looks: the same layout dressed differently (type, corners, accent colour and a few home-screen and rail changes).
+// The last three borrow the colours and feel of other editors, so people used to them feel at home.
 // Each works with both dark and light. Their colours are in the THEME block of styles.css, the rest just below it.
 export const LOOKS = [
-  { id: 'studio', name: 'Studio', note: 'The default. Monospace type, teal, square corners, tapes in a list.' },
-  { id: 'soft', name: 'Soft', note: 'Rounded corners and Segoe UI in violet. Tapes show as picture cards and the side rail has labels.' },
-  { id: 'cassette', name: 'Cassette', note: 'Warm amber on brown-greys. Bigger tape labels, and the new-tape column moves to the right.' },
-  { id: 'compact', name: 'Compact', note: 'Blue, with tighter spacing and smaller rows, so more fits on a small screen.' },
-  { id: 'ink', name: 'Ink', note: 'Black and white with no accent colour. Thin dividers in place of boxes.' },
-  { id: 'neon', name: 'Neon', note: 'Hot pink on blue-blacks, with a soft glow on whatever is selected.' },
+  { id: 'studio', name: 'MixTape-Studio', note: 'The default. Monospace type, teal, square corners, tapes in a list.' },
+  { id: 'soft', name: 'MixTape-Soft', note: 'Rounded corners and Segoe UI in violet. Tapes show as picture cards and the side rail has labels.' },
+  { id: 'cassette', name: 'MixTape-Cassette', note: 'Warm amber on brown-greys. Bigger tape labels, and the new-tape column moves to the right.' },
+  { id: 'compact', name: 'MixTape-Compact', note: 'Blue, with tighter spacing and smaller rows, so more fits on a small screen.' },
+  { id: 'ink', name: 'MixTape-Ink', note: 'Black and white with no accent colour. Thin dividers in place of boxes.' },
+  { id: 'neon', name: 'MixTape-Neon', note: 'Hot pink on blue-blacks, with a soft glow on whatever is selected.' },
+  // Looks for people coming from other editors: their colours and feel, on MixTape's own layout.
+  { id: 'capcut', name: 'CapCut PC', note: 'Like CapCut on PC: near-black with rounded panel cards, cyan highlights, a labelled side rail and picture cards for tapes.' },
+  { id: 'aftereffects', name: 'After Effects', note: 'Like Adobe After Effects: neutral greys, blue selection and playhead, panels set apart by dark seams, and layer bars in muted label colours.' },
+  { id: 'resolve', name: 'DaVinci Resolve', note: 'Like DaVinci Resolve: blue-tinted greys, orange highlights, a red playhead, blue video clips and green audio.' },
 ];
 const LOOK_KEY = 'mixtape.look';
 export const lookPref = () => (LOOKS.some((l) => l.id === localStorage.getItem(LOOK_KEY)) ? localStorage.getItem(LOOK_KEY) : 'studio');

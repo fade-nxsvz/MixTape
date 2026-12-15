@@ -195,7 +195,11 @@ function pruneList(tracks, root) {
   if (!out.some((t) => t.type === 'visual')) out.unshift(newTrack('visual', true));
   // keep visual tracks above audio tracks
   out.sort((a, b) => (a.type === b.type ? 0 : a.type === 'visual' ? -1 : 1));
-  for (const t of out) for (const c of t.clips) if (c.kind === 'group') c.tracks = pruneList(c.tracks || [], false);
+  for (const t of out) for (const c of t.clips) if (c.kind === 'group') {
+    c.tracks = pruneList(c.tracks || [], false);
+    // a manga panel's layers always fill the panel (their motions repeat), however long the panel is made
+    if (c.manga) for (const t2 of c.tracks) for (const x of t2.clips) if (x.manga) { x.start = 0; x.duration = c.duration; }
+  }
   if (!root && !out.length) out = [newTrack('visual', true)];
   return out;
 }
@@ -285,15 +289,19 @@ export function duplicateClip(id) {
 }
 
 // ---------- history ----------
+// Each step keeps the project before (b) and after (a) a change. Alone, undo puts back b. In a shared session
+// (collab.js) the friend's edits land in between, so undo only reverses what that step changed (a → b).
 const undoStack = [];
 const redoStack = [];
 let lastSnap = null;
 const MAX_UNDO = 120;
+let stepPatcher = null; // set by collab.js while a session is on: (fromSnap, toSnap) => applies the difference
 
 export function resetHistory() {
   undoStack.length = 0; redoStack.length = 0;
   lastSnap = JSON.stringify(state.project);
 }
+export function setStepPatcher(fn) { stepPatcher = fn; }
 
 const autosave = debounce(() => saveProject().catch((e) => console.error('autosave failed', e)), 1200);
 
@@ -302,12 +310,19 @@ export function commit() {
   pruneTracks();
   const snap = JSON.stringify(state.project);
   if (snap === lastSnap) { emit('project'); return; }
-  if (lastSnap) undoStack.push(lastSnap);
+  if (lastSnap) undoStack.push({ b: lastSnap, a: snap });
   if (undoStack.length > MAX_UNDO) undoStack.shift();
   redoStack.length = 0;
   lastSnap = snap;
   emit('project');
+  emit('changed');
   autosave();
+}
+
+function settle() {
+  if (state.sel && !findClip(state.sel)) state.sel = null;
+  state.multi = state.multi.filter((x) => findClip(x));
+  validateCtx();
 }
 
 function restore(snap) {
@@ -316,15 +331,40 @@ function restore(snap) {
   // keep runtime-only media info (thumb strips, peaks) that may have been computed after the snapshot
   state.project.media.forEach((m) => { const k = keepMedia.get(m.id); if (k) Object.assign(m, { thumb: m.thumb || k.thumb }); });
   lastSnap = snap;
-  if (state.sel && !findClip(state.sel)) state.sel = null;
-  state.multi = state.multi.filter((x) => findClip(x));
-  validateCtx();
+  settle();
+  emit('project');
+  emit('select', state.sel);
+  emit('changed');
+  autosave();
+}
+function step(from, to) {
+  if (!stepPatcher) { restore(to); return; }
+  stepPatcher(from, to);
+  pruneTracks();
+  lastSnap = JSON.stringify(state.project);
+  settle();
+  emit('project');
+  emit('select', state.sel);
+  emit('changed');
+  autosave();
+}
+export function undo() { if (!undoStack.length) return; const s = undoStack.pop(); redoStack.push(s); step(s.a, s.b); }
+export function redo() { if (!redoStack.length) return; const s = redoStack.pop(); undoStack.push(s); step(s.b, s.a); }
+
+// A change that came from someone else (collab.js): fn changes state.project. It is saved and shown, but it is
+// not a step of this person's undo, and it is not sent back.
+export function applyExternal(fn) {
+  if (!state.project) return;
+  fn(state.project);
+  pruneTracks();
+  lastSnap = JSON.stringify(state.project);
+  settle();
   emit('project');
   emit('select', state.sel);
   autosave();
 }
-export function undo() { if (!undoStack.length) return; redoStack.push(lastSnap); restore(undoStack.pop()); }
-export function redo() { if (!redoStack.length) return; undoStack.push(lastSnap); restore(redoStack.pop()); }
+// The project as of the last commit (collab.js diffs against it).
+export function lastSnapshot() { return lastSnap; }
 
 // ---------- save / load ----------
 export async function saveProject() {

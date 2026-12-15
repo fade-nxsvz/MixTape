@@ -4,8 +4,13 @@
 //
 // clip.scene = { bg: 'transparent' | '#rrggbb', env: 'studio' | 'none', shadows: bool,
 //   camera: { px, py, pz, tx, ty, tz, fov },             (props; t* = where it looks)
+//   camMode: 'own' (the camera above) | 'timeline' (the timeline's 3D camera layer, as 3D layers use) | 'file' (the
+//            first camera saved in an imported model, e.g. a Blender camera),
+//   place: { x, y, z, scale }  (props, timeline mode only: where the scene's origin sits in the timeline's 3D space,
+//            in project px like 3D layers, and how many px one scene unit is),
 //   objects: [{ id, name, type, visible, parent, t: { px..pz, rx..rz (deg), sx..sz }, spin: [x, y, z] (deg/s),
-//               geo: { ...type settings }, mat: { kind, color, emissive, metal, rough, glow, opacity, wire },
+//               geo: { ...type settings; models: mediaId, size, fit (false = keep the size and place from the
+//                      file), anim (play), clip (which animation) }, mat: { kind, color, emissive, metal, rough, glow, opacity, wire },
 //               mods: { array: { n, dx, dy, dz }, mirror: '' | 'x' | 'y' | 'z', outline: width, outlineColor },
 //               light: { kind, color, intensity, shadow } }] }
 import * as THREE from 'three';
@@ -58,6 +63,7 @@ export function makeScene() {
     objects: [floor, { ...makeObject('box'), spin: [0, 30, 0] }, makeObject('light', { kind: 'dir' }), makeObject('light', { kind: 'hemi', t: xf(0, 6, 0) })],
   };
 }
+export { makePlace } from './scene3dhook.js';
 export function cloneObject(o) { const c = deepClone(o); c.id = uid('o3'); c.name = `${o.name} copy`; return c; }
 
 // New project: one 3D scene layer filling the frame.
@@ -87,7 +93,7 @@ function loadModel(path) {
   if (!modelCache.has(path)) {
     const ext = path.split('.').pop().toLowerCase(); const url = mediaUrl(path);
     const p = new Promise((res, rej) => {
-      if (ext === 'glb' || ext === 'gltf') new GLTFLoader().load(url, (g) => res({ scene: g.scene, anims: g.animations || [] }), undefined, rej);
+      if (ext === 'glb' || ext === 'gltf') new GLTFLoader().load(url, (g) => res({ scene: g.scene, anims: g.animations || [], cameras: g.cameras || [] }), undefined, rej);
       else if (ext === 'obj') new OBJLoader().load(url, (o) => res({ scene: o, anims: [] }), undefined, rej);
       else if (ext === 'fbx') new FBXLoader().load(url, (o) => res({ scene: o, anims: o.animations || [] }), undefined, rej);
       else if (ext === 'stl') new STLLoader().load(url, (g) => { g.computeVertexNormals(); res({ scene: new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xcccccc })), anims: [] }); }, undefined, rej);
@@ -220,7 +226,8 @@ export class SceneSync {
   wait(p) { this.pending.add(p); p.catch(() => {}).finally(() => { this.pending.delete(p); if (this.onAsync) this.onAsync(); }); return p; }
   ready() { return Promise.all([...this.pending]).catch(() => {}); }
 
-  update(data, t, aspect, renderer) {
+  // opts.cam3: the timeline's 3D camera at this moment (cam3d.cameraAt), opts.H: the project height (timeline mode)
+  update(data, t, aspect, renderer, opts = {}) {
     const S = this.scene;
     S.background = data.bg && data.bg !== 'transparent' ? new THREE.Color(data.bg) : null;
     if (renderer && data.env === 'studio') {
@@ -228,10 +235,6 @@ export class SceneSync {
       S.environment = this.envTex;
     } else S.environment = null;
     if (renderer) renderer.shadowMap.enabled = data.shadows !== false;
-    const cam = data.camera;
-    this.camera.position.set(ev(cam.px, t), ev(cam.py, t, 2), ev(cam.pz, t, 5));
-    this.camera.lookAt(ev(cam.tx, t), ev(cam.ty, t), ev(cam.tz, t));
-    this.camera.fov = Math.max(5, Math.min(140, ev(cam.fov, t, 40))); this.camera.aspect = aspect; this.camera.updateProjectionMatrix();
 
     const seen = new Set();
     for (const o of data.objects) {
@@ -247,6 +250,48 @@ export class SceneSync {
       const want = par ? par.root : S;
       if (n.root.parent !== want) want.add(n.root);
     }
+    this.mode = this.placeCamera(data, t, aspect, opts);
+  }
+
+  // The camera: the scene's own, the timeline's 3D camera, or one saved in a model file. Returns the mode used.
+  placeCamera(data, t, aspect, opts) {
+    const C = this.camera; C.aspect = aspect;
+    const mode = data.camMode || 'own';
+    if (mode === 'timeline' && opts.cam3) {
+      // The timeline's 3D space is in project px with y down and z away from the viewer; three.js has y up and z
+      // toward the viewer. Flipping y and z is a proper rotation, so the camera's roll and handedness survive.
+      const P = data.place || {}; const cam = opts.cam3;
+      const S = Math.max(1e-3, ev(P.scale, t, (opts.H || 1080) / 4.5));
+      const o = [ev(P.x, t), ev(P.y, t), ev(P.z, t)];
+      C.position.set((cam.pos[0] - o[0]) / S, -(cam.pos[1] - o[1]) / S, -(cam.pos[2] - o[2]) / S);
+      const r = cam.right; const d = cam.down; const f = cam.fwd;
+      const m = new THREE.Matrix4().makeBasis(new THREE.Vector3(r[0], -r[1], -r[2]), new THREE.Vector3(-d[0], d[1], d[2]), new THREE.Vector3(-f[0], f[1], f[2]));
+      C.quaternion.setFromRotationMatrix(m);
+      C.fov = Math.max(1, Math.min(170, 2 * Math.atan((opts.H || 1080) / 2 / cam.zoom) / D2R));
+      const dist = cam.zoom / S; // the default camera's distance in scene units
+      C.near = Math.max(1e-3, dist / 2000); C.far = Math.max(1000, dist * 50);
+      C.updateProjectionMatrix();
+      return 'timeline';
+    }
+    if (mode === 'file') {
+      const n = [...this.nodes.values()].find((x) => x.fileCam);
+      if (n) {
+        this.scene.updateMatrixWorld(true);
+        const fc = n.fileCam; const pos = new THREE.Vector3(); const q = new THREE.Quaternion(); const sc = new THREE.Vector3();
+        fc.matrixWorld.decompose(pos, q, sc);
+        C.position.copy(pos); C.quaternion.copy(q);
+        C.fov = fc.isPerspectiveCamera ? fc.fov : 40;
+        C.near = 0.01; C.far = 5000;
+        C.updateProjectionMatrix();
+        return 'file';
+      }
+    }
+    const cam = data.camera;
+    C.position.set(ev(cam.px, t), ev(cam.py, t, 2), ev(cam.pz, t, 5));
+    C.lookAt(ev(cam.tx, t), ev(cam.ty, t), ev(cam.tz, t));
+    C.fov = Math.max(5, Math.min(140, ev(cam.fov, t, 40))); C.near = 0.05; C.far = 1000;
+    C.updateProjectionMatrix();
+    return 'own';
   }
 
   build(o, key) {
@@ -289,11 +334,16 @@ export class SceneSync {
       if (m) this.wait(loadModel(m.path).then((res) => {
         if (this.nodes.get(o.id) !== n) return;
         const c = SkeletonUtils.clone(res.scene);
-        const box = new THREE.Box3().setFromObject(c); const size = box.getSize(new THREE.Vector3()); const ctr = box.getCenter(new THREE.Vector3());
-        const k = o.geo.size / Math.max(size.x, size.y, size.z, 1e-6);
-        const wrap = new THREE.Group(); c.position.sub(new THREE.Vector3(ctr.x, box.min.y, ctr.z)); wrap.add(c); wrap.scale.setScalar(k);
+        const wrap = new THREE.Group(); wrap.add(c);
+        if (o.geo.fit !== false) { // fit to Size and stand it on the floor; fit: false keeps the file's own size and place
+          const box = new THREE.Box3().setFromObject(c); const size = box.getSize(new THREE.Vector3()); const ctr = box.getCenter(new THREE.Vector3());
+          c.position.sub(new THREE.Vector3(ctr.x, box.min.y, ctr.z)); wrap.scale.setScalar(o.geo.size / Math.max(size.x, size.y, size.z, 1e-6));
+        }
+        c.traverse((x) => { if (x.isCamera && !n.fileCam) n.fileCam = x; });
+        n.anims = res.anims.map((a) => a.name || 'Animation');
         c.traverse((x) => { if (x.isMesh) { x.castShadow = true; x.receiveShadow = true; x.userData.shared = true; if (o.geo.own) x.userData.ownMat = true; else { x.material = makeMaterial(o.mat); n.mats.push(x.material); } } });
-        if (res.anims.length && o.geo.anim) { n.mixer = new THREE.AnimationMixer(c); n.mixer.clipAction(res.anims[0]).play(); }
+        const ai = Math.min(res.anims.length - 1, Math.max(0, o.geo.clip | 0));
+        if (res.anims.length && o.geo.anim) { n.mixer = new THREE.AnimationMixer(c); n.mixer.clipAction(res.anims[ai]).play(); }
         finish(wrap);
       }).catch((e) => toast(`Couldn't load the model: ${e.message || e}`, 'error')));
     } else if (o.type === 'light') {
@@ -346,13 +396,13 @@ function syncFor(clip) {
   if (!s) { s = new SceneSync(); s.onAsync = () => emit('time', state.time); syncs.set(clip.id, s); }
   return s;
 }
-export function renderClip(clip, t, project, q = 1) {
+export function renderClip(clip, t, project, q = 1, opts = {}) {
   if (!clip.scene) return null;
   const r = rendererFor();
   const w = Math.max(2, Math.round(project.width * q)); const h = Math.max(2, Math.round(project.height * q));
   if (r.domElement.width !== w || r.domElement.height !== h) r.setSize(w, h, false);
   const s = syncFor(clip);
-  s.update(clip.scene, t, project.width / project.height, r);
+  s.update(clip.scene, t, project.width / project.height, r, { ...opts, H: project.height });
   r.render(s.scene, s.camera);
   return { canvas: r.domElement };
 }

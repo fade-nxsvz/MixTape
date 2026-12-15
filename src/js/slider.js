@@ -11,6 +11,9 @@ export const SLIDER_SENS = [['0.25', 'Low'], ['0.5', 'Medium'], ['1', 'Normal']]
 export const sliderPrefs = {
   get sens() { return Number(localStorage.getItem('mixtape.sliderSens') || 0.5); },
   set sens(v) { localStorage.setItem('mixtape.sliderSens', String(v)); },
+  // 'dial': dragging left raises the value (Alight Motion). 'push': dragging right raises it, like the value boxes.
+  get dir() { return localStorage.getItem('mixtape.sliderDir') === 'push' ? 'push' : 'dial'; },
+  set dir(v) { localStorage.setItem('mixtape.sliderDir', v === 'push' ? 'push' : 'dial'); },
 };
 export const PX_PER_UNIT = 8;
 
@@ -25,9 +28,10 @@ function snapTo(v, step, min, max) {
   const st = Number(step) || 0.01;
   return clamp(+(Math.round(v / st) * st).toFixed(decimals(st)), min, max);
 }
-// Value after dragging the ruler dxPx pixels (dragging left raises it, like turning a dial).
-export function rulerValue(v0, dxPx, { unit, pxPerUnit = PX_PER_UNIT, k = 1, min, max, step }) {
-  return snapTo(v0 - (dxPx / pxPerUnit) * unit * k, step, min, max);
+// Value after dragging the ruler dxPx pixels (dragging left raises it, like turning a dial; in 'push' mode the other way).
+export function rulerValue(v0, dxPx, { unit, pxPerUnit = PX_PER_UNIT, k = 1, min, max, step, dir = sliderPrefs.dir }) {
+  const sign = dir === 'push' ? 1 : -1;
+  return snapTo(v0 + sign * (dxPx / pxPerUnit) * unit * k, step, min, max);
 }
 const modK = (e) => (e.shiftKey ? 0.1 : e.altKey ? 4 : 1) * sliderPrefs.sens;
 

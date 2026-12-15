@@ -192,8 +192,15 @@ export async function analyzeBeats(x, onProgress) {
   const accent = zn.map((v, i) => Math.round((v + zb[i]) * 100) / 100);
   // a frame's flux peaks when a hit is about one hop past the window centre
   const times = frames.map((f) => Math.round((((f + 1) * HOP + N / 2) / SR) * 1000) / 1000);
+  // a hit right at the start has no frame before it to rise from, so the grid can begin one beat late:
+  // carry the grid back to the first sound (or 0 s), one beat at a time
+  const pS = period / FPS; const tSound = (f0 * HOP) / SR;
+  while (times[0] - pS > -0.03 && times[0] - pS >= tSound - pS * 0.25) {
+    times.unshift(Math.max(0, Math.round((times[0] - pS) * 1000) / 1000));
+    accent.unshift(0);
+  }
   onProgress && onProgress(1);
-  const first = barStart(accent, 4);
+  const first = barStart(accent, 4, true);
   return { times, down: times.map((_, i) => (((i - first) % 4) + 4) % 4 === 0), bpm: Math.round(((60 * FPS) / period) * 10) / 10, perBar: 4, source: 'builtin' };
 }
 
@@ -296,12 +303,25 @@ export const isDownbeat = (bt, i) => {
 };
 
 // The beat index (0 .. perBar-1) whose every perBar-th beat has the strongest accent.
-export function barStart(accent, perBar) {
-  let best = 0; let bs = -Infinity;
+// With evenFirst, a loop whose beats are all about as strong starts its bars on the first beat
+// (otherwise the phase would be a coin toss).
+export function barStart(accent, perBar, evenFirst = false) {
+  let best = 0; let bs = -Infinity; let hi = -Infinity; let lo = Infinity;
   for (let k = 0; k < perBar; k++) {
     const a = accent.filter((_, i) => i % perBar === k);
     const s = mean(a);
     if (s > bs) { bs = s; best = k; }
+    // the median ignores one loud hit (the first sound after silence)
+    const md = a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)] ?? 0;
+    if (md > hi) hi = md;
+    if (md < lo) lo = md;
+  }
+  if (evenFirst) {
+    // compare the gap between the bar positions with the ordinary beat-to-beat spread (robust: median absolute deviation)
+    const srt = accent.slice().sort((x, y) => x - y); const m0 = srt[Math.floor(srt.length / 2)] ?? 0;
+    const dev = accent.map((v) => Math.abs(v - m0)).sort((x, y) => x - y);
+    const spread = 1.4826 * (dev[Math.floor(dev.length / 2)] ?? 0);
+    if (hi - lo < Math.max(0.25, spread)) return 0;
   }
   return best;
 }
@@ -331,7 +351,29 @@ export function refreshBpm(bt) {
   const d = []; for (let i = 1; i < bt.times.length; i++) d.push(bt.times[i] - bt.times[i - 1]);
   d.sort((a, b) => a - b);
   const med = d.length ? d[Math.floor(d.length / 2)] : 0;
-  bt.bpm = med > 0 ? Math.round((60 / med) * 10) / 10 : 0;
+  // the beat length most intervals agree with (within 8 %), so a run of off-beats doesn't halve the tempo
+  let best = med; let bn = 0;
+  for (const x of d) {
+    let n = 0; let s = 0;
+    for (const y of d) if (Math.abs(y - x) <= x * 0.08) { n++; s += y; }
+    if (n > bn) { bn = n; best = s / n; }
+  }
+  const beat = bn >= d.length * 0.3 ? best : med;
+  bt.bpm = beat > 0 ? Math.round((60 / beat) * 10) / 10 : 0;
+}
+
+// Does an AI beat grid look wrong next to the steady built-in one? True when its typical beat is about half or
+// double the steady one, or when many of its beats sit much closer together than its usual beat (off-beats).
+export function aiLooksOff(ai, steady) {
+  if (!ai || !steady || ai.times.length < 4 || steady.times.length < 4 || !steady.bpm) return false;
+  const d = []; for (let i = 1; i < ai.times.length; i++) d.push(ai.times[i] - ai.times[i - 1]);
+  const med = d.slice().sort((a, b) => a - b)[Math.floor(d.length / 2)];
+  const sp = 60 / steady.bpm;
+  const r = med / sp;
+  if (Math.abs(r - 0.5) < 0.08 || Math.abs(r - 2) < 0.25) return true;
+  const short = d.filter((x) => x < med * 0.6).length / d.length;
+  const shortSteady = d.filter((x) => x < sp * 0.6).length / d.length;
+  return short > 0.2 || shortSteady > 0.2;
 }
 export function nearestBeat(bt, t) {
   let bi = -1; let bd = Infinity;

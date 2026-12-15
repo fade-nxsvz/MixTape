@@ -23,6 +23,8 @@ import { initFonts, addFontFiles, isFontPath } from './fonts.js';
 import { initSessionLog, hookAppEvents, sessionLogOn, setSessionLog, openSessionLogs } from './sessionlog.js';
 import { actionFor, keyLabel } from './shortcuts.js';
 import { openSettings } from './settings.js';
+import { initCollab } from './collab.js';
+import { initModels } from './models.js';
 
 function openEditor() {
   document.getElementById('home').classList.add('hidden');
@@ -73,6 +75,8 @@ function buildMenu() {
     item('Back to home', '', goHome),
     el('div', { class: 'sep' }),
     item('Import media…', 'import', () => importDialog()),
+    item('Import 3D model…', '', async () => { const ps = await window.api.openMedia('model'); if (ps && ps.length) { const M = await import('./models.js'); for (const p of ps) await M.importModelLayer(p); } }),
+    item('Add a project as a layer…', '', async () => (await import('./projectlayer.js')).openProjectPicker()),
     item('Save', 'save', async () => { await updateThumb(); await saveProject(); toast('Saved', 'ok'); }),
     item('Save as…', 'saveAs', saveAs),
     item('Export…', 'export', openExportDialog),
@@ -166,6 +170,8 @@ const ACTION_RUN = {
   copy: () => { if (copySelection()) toast('Copied'); },
   paste: () => pasteClips(),
   pasteAttrs: () => openPasteAttributes(),
+  copyKeys: () => import('./keyclip.js').then((m) => m.copyKeys()),
+  pasteKeys: () => import('./keyclip.js').then((m) => m.pasteKeys()),
   group: () => groupSelection(),
   ungroup: () => ungroupSelection(),
   undo: () => undo(),
@@ -198,13 +204,21 @@ function dragDrop() {
   window.addEventListener('dragenter', (e) => { if (!isFiles(e) || !state.project) return; depth++; ov.classList.remove('hidden'); });
   window.addEventListener('dragleave', (e) => { if (!isFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) ov.classList.add('hidden'); });
   window.addEventListener('dragover', (e) => { e.preventDefault(); });
+  // the timeline handles its own drops and stops them, so hide the overlay on the way down (capture phase)
+  const hideOv = () => { depth = 0; ov.classList.add('hidden'); };
+  window.addEventListener('drop', hideOv, true);
+  window.addEventListener('dragend', hideOv);
+  window.addEventListener('blur', hideOv);
   window.addEventListener('drop', async (e) => {
     e.preventDefault();
     depth = 0; ov.classList.add('hidden');
     if (!state.project || !isFiles(e)) return;
     const all = [...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean);
     const packs = all.filter(isPackPath);
-    const fontFiles = all.filter(isFontPath); const paths = all.filter((p) => !isFontPath(p) && !isPackPath(p));
+    const { isModelPath, importModelLayer } = await import('./models.js');
+    const models = all.filter(isModelPath);
+    const fontFiles = all.filter(isFontPath); const paths = all.filter((p) => !isFontPath(p) && !isPackPath(p) && !isModelPath(p));
+    for (const mp of models) await importModelLayer(mp);
     if (fontFiles.length) await addFontFiles(fontFiles);
     for (const pk of packs) await importPack(pk, { openProject: openPath });
     if (paths.length) { showTab('media'); await importPaths(paths); }
@@ -246,6 +260,8 @@ async function boot() {
   topbar();
   initLayout();
   initSearch();
+  initCollab(openEditor);
+  initModels();
   updateBadge();
   if (!new URLSearchParams(location.search).get('selftest')) { initSessionLog(); hookAppEvents(); initUpdates(); }
   const name = document.getElementById('project-name');

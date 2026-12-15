@@ -4,7 +4,7 @@ import { evalProp } from './keyframes.js';
 import { BLEND_MODES } from './presets.js';
 import { hexToRgba, clamp } from './util.js';
 import * as SRC from './sources.js';
-import { S3D, loadS3D } from './scene3dhook.js';
+import { S3D, loadS3D, followsTimelineCam } from './scene3dhook.js';
 import { I, mul, apply } from './mat.js';
 import { enabledFx, layerMatrix, parentMatrix, boxPoint, layerSizes } from './xform.js';
 import { activeMasks, drawMaskCanvas, matteSources, MATTE_INDEX } from './masks.js';
@@ -320,7 +320,8 @@ export class Renderer {
     if (clip.kind === 'scene3d') {
       // three.js draws the scene on its own canvas; it loads on first use (the preview redraws when it's in)
       if (!S3D.render) { loadS3D(); return null; }
-      const r = S3D.render(clip, L.pt, project, Math.min(rs, 2));
+      const cam3 = followsTimelineCam(clip) ? (ctx.cam3 || cameraAt(activeCamera(ctx.tracks, ctx.tctx), ctx.tctx, project)) : null;
+      const r = S3D.render(clip, L.pt, project, Math.min(rs, 2), { cam3 });
       if (!r) return null;
       let tex = this.texCache.get(clip.id);
       if (!tex) { tex = this.makeTex(); this.texCache.set(clip.id, tex); }
@@ -332,7 +333,7 @@ export class Renderer {
       // A group is a nested composition rendered at the group's own (local) time.
       let inner = this.acquire();
       this.clearTarget(inner, [0, 0, 0, 0]);
-      const ictx = this.makeCtx(project, clip.tracks || [], L.pt, ctx.absT, ctx.s, mediaOf);
+      const ictx = this.makeCtx(project, clip.tracks || [], L.pt, ctx.absT, ctx.s, mediaOf, ctx);
       inner = this.renderTracks(ictx, inner);
       return { tex: inner.tex, w: project.width, h: project.height, target: inner };
     }    return null;
@@ -340,10 +341,11 @@ export class Renderer {
 
   // ---------- transforms ----------
   // A drawing context: the tracks a clip lives in (parents are looked up there) and that context's time.
-  makeCtx(project, tracks, tctx, absT, s, mediaOf) {
+  // outer: the context of the group this one is inside (a layer mask may come from outside the group).
+  makeCtx(project, tracks, tctx, absT, s, mediaOf, outer = null) {
     const index = new Map();
     for (const tr of tracks) for (const c of tr.clips) index.set(c.id, c);
-    return { project, tracks, sizes: this.sizes, find: (id) => index.get(id), tctx, absT, s, mediaOf };
+    return { project, tracks, sizes: this.sizes, find: (id) => index.get(id), tctx, absT, s, mediaOf, outer };
   }
   // World matrix of a clip at its local time lt (parents evaluated at the same moment).
   layerAt(clip, ctx, lt) {
@@ -471,6 +473,7 @@ export class Renderer {
     const fxs = enabledFx(clip);
     const special = (k) => fxs.find((fx) => EFFECT_MAP[fx.type].special === k);
     let L = this.layerAt(clip, ctx, lt);
+    if (followsTimelineCam(clip)) L = { ...L, W: I() };
     let chain = fxs.filter((fx) => {
       const def = EFFECT_MAP[fx.type];
       if (def.xform || def.text || def.special) return false;
@@ -496,7 +499,7 @@ export class Renderer {
       if (!prev || prev.w !== src.w || prev.h !== src.h) L = this.layerAt(clip, ctx, lt);
 
       // 3D layers project through the camera
-      const p3At = (Lx) => (clip.threeD ? { cam: ctx.cam3 || cameraAt(activeCamera(ctx.tracks, ctx.tctx), ctx.tctx, project), lt: Lx.pt } : null);
+      const p3At = (Lx) => (clip.threeD && !followsTimelineCam(clip) ? { cam: ctx.cam3 || cameraAt(activeCamera(ctx.tracks, ctx.tctx), ctx.tctx, project), lt: Lx.pt } : null);
       // Main copy, optionally with motion blur (the quad drawn across the shutter, averaged).
       let main = this.acquire();
       this.clearTarget(main, [0, 0, 0, 0]);
@@ -553,11 +556,13 @@ export class Renderer {
     if (flat) this.release(flat);
     // layer mask (track matte): another layer, drawn on its own, decides where this one shows
     if (clip.matte && clip.matte.layer && (ctx.matteDepth || 0) < 3) {
-      const src = ctx.find(clip.matte.layer);
+      // look in this timeline first, then in the timelines of the groups around it (drawn at their own time)
+      let mctx = ctx; let src = ctx.find(clip.matte.layer);
+      while (!src && mctx.outer) { mctx = mctx.outer; src = mctx.find(clip.matte.layer); }
       let mt = this.acquire();
       this.clearTarget(mt, [0, 0, 0, 0]);
-      if (src && src.id !== clip.id && ctx.tctx >= src.start - 1e-9 && ctx.tctx < src.start + src.duration - 1e-9) {
-        mt = this.drawClip(src, { ...ctx, matteDepth: (ctx.matteDepth || 0) + 1 }, mt);
+      if (src && src.id !== clip.id && mctx.tctx >= src.start - 1e-9 && mctx.tctx < src.start + src.duration - 1e-9) {
+        mt = this.drawClip(src, { ...mctx, matteDepth: (ctx.matteDepth || 0) + 1 }, mt);
       }
       layer = this.masked(layer, mt.tex, MATTE_INDEX[clip.matte.mode] ?? 0);
       this.release(mt);

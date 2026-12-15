@@ -18,12 +18,15 @@ import { fitFor, mediaPrefs, saveMediaPrefs, scrubPref, setScrubPref, clearScrub
 import { themePref, setThemePref, LOOKS, lookPref, setLookPref } from './theme.js';
 import { customFonts, pickFontFiles } from './fonts.js';
 import { rippleOn, setRipple, returnOnStop, setReturnOnStop, edgeMode, setEdgeMode } from './editprefs.js';
-import { makeMask, MASK_MODES, MATTE_MODES, MASK_SHAPES } from './masks.js';
-import { make3D, defaultZoom } from './cam3d.js';
+import { makeMask, makePathMask, MASK_MODES, MATTE_MODES, MASK_SHAPES } from './masks.js';
+import { make3D, defaultZoom, activeCamera } from './cam3d.js';
+import { makePlace } from './scene3dhook.js';
+import { ctxTracks, localNow } from './state.js';
 import { layerSizes } from './xform.js';
 import { enginePicker, smoothState, renderSmooth, toolPrefs, saveToolPrefs } from './aitools.js';
 import { toast, mediaUrl, foldHints } from './util.js';
-import { decodeMono, analyzeBeats, beatMarks, MEL, melSpect, beatsFromLogits, emptyBeats, setPerBar, shiftBars, halfTempo, doubleTempo, fillGrid } from './beats.js';
+import { SPEED_RAMPS, applySpeedRamp } from './speedramps.js';
+import { decodeMono, analyzeBeats, beatMarks, MEL, melSpect, beatsFromLogits, aiLooksOff, emptyBeats, setPerBar, shiftBars, halfTempo, doubleTempo, fillGrid } from './beats.js';
 import { markBeat } from './beatedit.js';
 import { bgPicker, defaultBg, setDefaultBg, isTransparentBg, bgName } from './bgpick.js';
 import { slider, sliderPrefs, SLIDER_SENS, valueBox, pairRow } from './slider.js';
@@ -90,6 +93,7 @@ function tabsFor(c) {
 const RENDER = () => ({ basic: renderBasic, effects: renderEffects, mask: renderMask, camera: renderCamera, animation: renderAnimation, speed: renderSpeed, audio: renderAudio, text: renderText, shape: renderShape });
 const TAB_ICON = { basic: 'box', effects: 'effects', mask: 'mask', animation: 'transitions', speed: 'wave', audio: 'audio', text: 'text', shape: 'shapes', camera: 'media', details: 'layers' };
 let findQ = '';
+let lastKind; // kind of the layer shown last
 let renderTab = null; // the tab whose rows are being built (pins and collapsed sections are keyed by it)
 
 function build(keepScroll) {
@@ -107,12 +111,16 @@ function build(keepScroll) {
     return;
   }
   const tabs = tabsFor(c);
+  // Details > Editor: a different kind of layer can open on its first tab (Basic) instead of the last one used
+  const kind = c ? c.kind : null;
+  if (kind !== lastKind && lastKind !== undefined && localStorage.getItem('mixtape.inspTab') === 'basic') tab = tabs[0][0];
+  lastKind = kind;
   if (!tabs.some(([id]) => id === tab)) tab = tabs[0][0];
   state.inspTab = c ? tab : null; // the timeline reads this: edge drags retime while the Speed tab is open
   const off = tab !== 'mask';
   if (state.maskEditOff !== off) { state.maskEditOff = off; requestRender(); }
   tabsEl.innerHTML = '';
-  tabs.forEach(([id, label]) => tabsEl.appendChild(el('button', { class: `insp-tab ${tab === id && !findQ ? 'active' : ''}`, title: label, onclick: () => { tab = id; clearFind(); build(); } }, icon(TAB_ICON[id] || 'box', 13), label)));
+  tabs.forEach(([id, label]) => tabsEl.appendChild(el('button', { class: `insp-tab ${tab === id && !findQ ? 'active' : ''}`, title: label, 'data-tab': id, onclick: () => { tab = id; clearFind(); build(); } }, icon(TAB_ICON[id] || 'box', 13), label)));
   bodyEl.innerHTML = '';
   updaters = [];
   if (!c) { renderTab = 'details'; renderDetails(); }
@@ -289,7 +297,9 @@ function pairPropRow(label, pa, pb, spec, clip, linkKey, linkedDefault = false) 
     kf.classList.toggle('on', ia >= 0 || ib >= 0);
     kf.classList.toggle('has', hasKeys(pa) || hasKeys(pb));
     const i = ia >= 0 ? ia : ib; const p = ia >= 0 ? pa : pb;
-    easeRow.classList.toggle('hidden', !(i >= 0 && i < p.k.length - 1));
+    // keep the row's space while the property has keys, so the rows below don't jump as the playhead moves
+    easeRow.classList.toggle('hidden', !((pa.k || []).length > 1 || (pb.k || []).length > 1));
+    easeRow.classList.toggle('ghost', !(i >= 0 && i < p.k.length - 1));
     if (i >= 0 && !focused(ease)) ease.value = p.k[i].e || 'linear';
   };
   updaters.push(upd);
@@ -311,7 +321,10 @@ function propRow(label, p, spec, clip) {
     let n;
     const mul = spec.mul || 1; // shown value = stored value × mul (volume is stored as 1 = 100%)
     const r = slider({ min: spec.min, max: spec.max, step: spec.step ?? 0.01, def: spec.def ?? spec.d, onInput: (v) => { n.value = +v.toFixed(3); change(v / mul); }, onChange: done });
-    n = numInput(0, spec.step, (v) => { change(v / mul); r.setValue(v); }, done);
+    // typed values keep to the range where going past it breaks the layer (effect settings, opacity); transform
+    // values such as rotation and position may still be typed past their ruler
+    const lim = spec.clamp ? [spec.min, spec.max] : [];
+    n = numInput(0, spec.step, (v) => { change(v / mul); r.setValue(v); }, done, ...lim);
     set = (v) => { v = Number(v) * mul; if (!focused(n)) n.value = +v.toFixed(3); if (!r.dragging) r.setValue(v); };
     ctl = el('div', { class: 'ctl' }, r);
     row.append(labelEl, ctl, n);
@@ -369,7 +382,8 @@ function propRow(label, p, spec, clip) {
     const i = keyIndexAt(p, lt());
     kf.classList.toggle('on', i >= 0);
     kf.classList.toggle('has', hasKeys(p));
-    easeRow.classList.toggle('hidden', !(i >= 0 && i < p.k.length - 1));
+    easeRow.classList.toggle('hidden', !(p.k && p.k.length > 1));
+    easeRow.classList.toggle('ghost', !(i >= 0 && i < p.k.length - 1));
     if (i >= 0 && !focused(ease)) ease.value = p.k[i].e || 'linear';
   };
   updaters.push(upd);
@@ -466,7 +480,7 @@ function shadowSection(c) {
   if (on) {
     for (const pd of EFFECT_MAP.shadow.params) {
       if (!fx.params[pd.k]) fx.params[pd.k] = prop(Array.isArray(pd.d) ? pd.d.slice() : pd.d);
-      kids.push(...propRow(pd.n + (pd.unit ? ` (${pd.unit})` : ''), fx.params[pd.k], pd, c));
+      kids.push(...propRow(pd.n + (pd.unit ? ` (${pd.unit})` : ''), fx.params[pd.k], { ...pd, clamp: !pd.soft }, c));
     }
   }
   return sect([el('label', { class: 'check', style: { flex: 1 } }, sw, 'Shadow')], ...kids);
@@ -476,7 +490,7 @@ function renderBasic(c) {
   const T = c.transform;
   if (c.kind === 'null') bodyEl.appendChild(el('div', { class: 'hint' }, 'A null is an invisible layer. Link layers to it, then move, scale, rotate or animate the null to move them all together around the null. At position 0, scale 100 and rotation 0 it changes nothing, so its numbers always say exactly what it does.'));
   if (c.kind === 'group') bodyEl.appendChild(el('div', { class: 'field-row' }, el('button', { class: 'btn accent', onclick: () => enterGroup(c.id) }, icon('group', 15), 'Open group'), el('button', { class: 'btn', onclick: ungroupSelection }, 'Ungroup')));
-  if (c.kind === 'scene3d') bodyEl.appendChild(el('div', { class: 'field-row' }, el('button', { class: 'btn accent', onclick: async () => (await import('./scene3d-editor.js')).openSceneEditor(c.id) }, icon('orbit', 15), 'Open 3D editor')));
+  if (c.kind === 'scene3d') { bodyEl.appendChild(el('div', { class: 'field-row' }, el('button', { class: 'btn accent', onclick: async () => (await import('./scene3d-editor.js')).openSceneEditor(c.id) }, icon('orbit', 15), 'Open 3D editor'))); bodyEl.appendChild(sceneCameraSection(c)); }
   if (c.kind === 'image' && media(c.mediaId)) {
     bodyEl.appendChild(el('div', { class: 'field-row' }, el('button', { class: 'btn', title: 'Cut out the subject (or the background) with AI and brushes. The cut-out picture replaces this one on the timeline.', onclick: async () => {
       const m = media(c.mediaId);
@@ -498,7 +512,7 @@ function renderBasic(c) {
       ...pairPropRow('Scale X/Y', T.scaleX, T.scaleY, { min: -400, max: 400, step: 0.1, def: 100 }, c, 'scaleXY', true),
       ...propRow('Rotation', T.rotation, { min: -360, max: 360, step: 0.1, def: 0 }, c),
       ...pairPropRow('Anchor', T.anchorX, T.anchorY, { min: -1000, max: 1000, step: 1, def: 0 }, c, 'anchor')));
-    if (c.kind !== 'null') bodyEl.appendChild(threeDSection(c));
+    if (c.kind !== 'null' && c.kind !== 'scene3d') bodyEl.appendChild(threeDSection(c));
     if (c.kind === 'video' || c.kind === 'image') {
       const m = media(c.mediaId);
       bodyEl.appendChild(el('div', { class: 'field-row' },
@@ -507,7 +521,7 @@ function renderBasic(c) {
     }
   }
   if (c.kind === 'null') return;
-  const layer = [...propRow('Opacity', T.opacity, { min: 0, max: 100, step: 1 }, c),
+  const layer = [...propRow('Opacity', T.opacity, { min: 0, max: 100, step: 1, clamp: true }, c),
     fieldSelect('Blend mode', c, 'blend', BLEND_MODES.map((b) => [b, BLEND_LABELS[b]]))];
   if (c.kind === 'solid') layer.push(fieldColor('Color', c, 'color'));
   bodyEl.appendChild(sect('Layer', ...layer));
@@ -576,7 +590,7 @@ function renderEffects(c) {
     list.forEach((pd) => {
       if (pd.t === 'sec') { body.appendChild(el('div', { class: 'fx-section muted small' }, pd.n)); return; }
       if (!fx.params[pd.k]) fx.params[pd.k] = prop(Array.isArray(pd.d) ? pd.d.slice() : pd.d);
-      body.append(...propRow(pd.n + (pd.unit && pd.t === 'f' ? ` (${pd.unit})` : ''), fx.params[pd.k], pd, c));
+      body.append(...propRow(pd.n + (pd.unit && pd.t === 'f' ? ` (${pd.unit})` : ''), fx.params[pd.k], { ...pd, clamp: !pd.soft }, c));
     });
     if (old) body.appendChild(el('div', { class: 'field-row' }, el('span', { class: 'hint warn' }, 'Old controls'), el('button', { class: 'btn small', onclick: reset }, 'Update')));
     card.append(head, body);
@@ -588,6 +602,24 @@ function renderEffects(c) {
 }
 
 // ---------- 3D ----------
+// A 3D scene layer's camera: its own, the timeline's 3D camera (so it moves with 3D layers and one camera move
+// drives both), or a camera saved in an imported model file.
+function sceneCameraSection(c) {
+  const S = c.scene;
+  S.camMode = S.camMode || 'own';
+  const kids = [fieldSelect('Camera', S, 'camMode', [['own', "The scene's own"], ['timeline', "The timeline's 3D camera"], ['file', 'From the model file']], () => {
+    if (S.camMode === 'timeline' && !S.place) S.place = makePlace(state.project);
+    build(true);
+  })];
+  if (S.camMode === 'timeline') {
+    const P = S.place || (S.place = makePlace(state.project));
+    kids.push(...propRow('Place X (px)', P.x, { step: 1 }, c), ...propRow('Place Y (px)', P.y, { step: 1 }, c), ...propRow('Place Z (px)', P.z, { step: 1 }, c),
+      ...propRow('Scale (px per unit)', P.scale, { min: 1, step: 1 }, c),
+      el('div', { class: 'hint' }, `Seen through ${activeCamera(ctxTracks(), localNow()) ? 'the 3D camera layer' : 'the default view (add a 3D camera from Elements to move it)'}. Place moves the whole scene in the same space as 3D layers. The scene still draws at its own place in the layer stack: 3D layers can't pass inside it.`));
+  } else if (S.camMode === 'file') kids.push(el('div', { class: 'hint' }, 'Uses the first camera saved in a model in this scene (for example the camera from a Blender file), with its animation. If no model has one, the scene\'s own camera is used.'));
+  return sect('3D camera', ...kids);
+}
+
 function threeDSection(c) {
   const cb = el('input', { type: 'checkbox', checked: !!c.threeD });
   cb.addEventListener('change', () => { if (cb.checked) make3D(c); else c.threeD = false; commit(); });
@@ -655,9 +687,17 @@ function renderMask(c) {
   // shape masks
   const sz = layerSizes.get(c.id) || { w: state.project.width, h: state.project.height };
   const add = (type) => { const m = makeMask(type, [Math.round(sz.w * 0.6), Math.round(sz.h * 0.6)]); (c.masks = c.masks || []).push(m); openMasks.add(m.id); state.maskEdit = m.id; commit(); };
-  const nameOf = (t) => (SHAPE_INFO[t] || {}).name || t;
+  const nameOf = (t) => (t === 'path' ? 'Pen' : (SHAPE_INFO[t] || {}).name || t);
   bodyEl.appendChild(el('div', { class: 'sect-title' }, 'Shape masks', el('span', { class: 'muted small' }, `${(c.masks || []).length} · top to bottom`)));
-  bodyEl.appendChild(el('div', { class: 'chips', style: { marginBottom: '10px' } }, ...MASK_SHAPES.map((t) => el('button', { class: 'chip', onclick: () => add(t) }, icon('plus', 12), nameOf(t)))));
+  const addPen = () => {
+    const m = makePathMask([Math.round(sz.w), Math.round(sz.h)]);
+    (c.masks = c.masks || []).push(m); openMasks.add(m.id); state.maskEdit = m.id; state.penMask = m.id;
+    commit();
+    toast('Click on the preview to place points. Click the first point (or double-click) to finish.', 'info', 6000);
+  };
+  bodyEl.appendChild(el('div', { class: 'chips', style: { marginBottom: '10px' } },
+    el('button', { class: 'chip', title: 'Draw your own shape point by point on the preview (for cutting out characters)', onclick: addPen }, icon('plus', 12), 'Pen'),
+    ...MASK_SHAPES.map((t) => el('button', { class: 'chip', onclick: () => add(t) }, icon('plus', 12), nameOf(t)))));
   if (!(c.masks || []).length) bodyEl.appendChild(el('div', { class: 'empty small' }, 'No shape masks. Add one above, then drag its centre or corner on the preview.'));
   (c.masks || []).forEach((m, i) => {
     const collapsed = !openMasks.has(m.id);
@@ -672,7 +712,7 @@ function renderMask(c) {
       btn('down', 'Move down', () => { if (i < c.masks.length - 1) { c.masks.splice(i + 1, 0, c.masks.splice(i, 1)[0]); commit(); } }),
       btn('trash', 'Remove', () => { c.masks.splice(i, 1); commit(); }));
     const body = el('div', { class: 'fx-body' },
-      fieldSelect('Shape', m, 'type', MASK_SHAPES.map((t) => [t, nameOf(t)])),
+      ...(m.type === 'path' ? penRows(c, m) : [fieldSelect('Shape', m, 'type', MASK_SHAPES.map((t) => [t, nameOf(t)]))]),
       fieldSelect('Mode', m, 'mode', MASK_MODES),
       fieldBool('Invert', m, 'invert'),
       ...pairPropRow('Position', m.x, m.y, { min: -2000, max: 2000, step: 1, def: 0 }, c, 'maskPos'),
@@ -680,7 +720,7 @@ function renderMask(c) {
       ...propRow('Rotation', m.rotation, { min: -360, max: 360, step: 0.1 }, c),
       ...propRow('Feather', m.feather, { min: 0, max: 400, step: 0.5 }, c),
       ...propRow('Expand', m.expand, { min: -500, max: 500, step: 1 }, c),
-      ...propRow('Opacity', m.opacity, { min: 0, max: 100, step: 1 }, c));
+      ...propRow('Opacity', m.opacity, { min: 0, max: 100, step: 1, clamp: true }, c));
     if (m.type === 'roundrect') body.appendChild(fieldNum('Corner radius', m, 'radius', 0, 1000, 1));
     if (m.type === 'star' || m.type === 'polygon') body.appendChild(fieldNum('Points', m, 'points', 3, 48, 1));
     if (m.type === 'star') body.appendChild(fieldNum('Inner radius', m, 'inner', 0.05, 0.95, 0.01));
@@ -688,6 +728,22 @@ function renderMask(c) {
     bodyEl.appendChild(card);
   });
   bodyEl.appendChild(el('div', { class: 'hint' }, 'Masks move with the layer. Add keeps what is inside, Subtract cuts it out, Intersect keeps only the overlap with the masks above. Feather softens the edge. Every value can be keyframed.'));
+}
+
+// Pen mask controls: draw more points, smooth or sharp corners, and keyframes for the whole path.
+function penRows(c, m) {
+  const lt = localTime(c);
+  const n = Math.floor((evalProp(m.pts, lt) || []).length / 2);
+  const drawing = state.penMask === m.id;
+  const keyed = keyIndexAt(m.pts, lt) >= 0;
+  const smooth = { v: m.smooth !== false };
+  return [
+    el('div', { class: 'field-row' },
+      el('button', { class: `btn small ${drawing ? 'accent' : ''}`, title: drawing ? 'Stop adding points' : 'Click on the preview to add points to the end of the path', onclick: () => { state.penMask = drawing ? null : m.id; state.maskEdit = m.id; commit(); } }, drawing ? 'Finish path' : 'Add points'),
+      el('button', { class: `btn small ${keyed ? 'accent' : ''}`, title: 'Keyframe the path shape at the playhead (or remove the key here). Move points at other times to animate the cut-out.', onclick: () => { toggleKey(m.pts, lt); commit(); } }, icon('diamond', 13), keyed ? 'Path key here' : 'Key the path')),
+    fieldBool('Smooth curve', smooth, 'v', () => { m.smooth = smooth.v; }),
+    el('div', { class: 'hint' }, `${n} point${n === 1 ? '' : 's'}${n < 3 ? ' (place at least 3)' : ''}. Drag a point on the preview to move it, Alt+click to remove it.${hasKeys(m.pts) ? ' Moving a point at another time adds a path key there.' : ''}`),
+  ];
 }
 
 function renderAnimation(c) {
@@ -720,6 +776,7 @@ function renderSpeed(c) {
     el('div', { class: 'hint keep' }, `Duration ${fmtShort(c.duration)}`),
     el('div', { class: 'hint' }, 'While this tab is open, dragging an end of the layer on the timeline changes its speed to fit the new length instead of trimming it. Keyframes stretch with it.')));
   if (c.kind === 'video' && m) bodyEl.appendChild(remapSection(c, m));
+  if (c.kind === 'video' && m) bodyEl.appendChild(rampSection(c));
   if (c.kind === 'audio' || (m && m.hasAudio)) {
     c.audioFx = { ...AFX_DEFAULTS, ...(c.audioFx || {}) };
     bodyEl.appendChild(sect('Audio pitch', fieldBool('Pitch follows speed', c.audioFx, 'followSpeed'),
@@ -728,6 +785,18 @@ function renderSpeed(c) {
   if (c.kind === 'video' && m) bodyEl.appendChild(smoothSection(c, m));
 }
 
+// Speed ramp tiles: each writes time-remap keyframes in that shape (still editable afterwards).
+function rampSection(c) {
+  const grid = el('div', { class: 'ramp-grid' });
+  for (const R of SPEED_RAMPS) {
+    const pts = []; for (let i = 0; i <= 24; i++) { const u = i / 24; pts.push(`${(u * 60).toFixed(1)},${(22 - Math.min(20, R.r(u) * 7)).toFixed(1)}`); }
+    const svg = `<svg viewBox="0 0 60 24" class="ramp-svg"><polyline points="${pts.join(' ')}" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`;
+    const b = el('button', { class: 'btn small ramp-tile', title: `${R.hint}. Replaces this clip's time remapping.`, onclick: () => { if (applySpeedRamp(c, R.id)) { commit(); toast(`${R.name} speed ramp added. Fine-tune it in the remap curve (G).`, 'ok'); } } });
+    b.innerHTML = svg; b.append(el('span', {}, R.name));
+    grid.appendChild(b);
+  }
+  return sect('Speed ramps', grid, el('div', { class: 'hint' }, 'The line shows the speed through the clip. The clip keeps its length and the same part of the video. Clip sound is off while remapped.'));
+}
 // Time remapping: keyframes that pin which moment of the video plays when. Between two keyframes the video runs
 // along the curve you give that stretch in the graph editor, like any other keyframed value: ease in and out for a
 // speed ramp, hold for a freeze, a lower value for reverse.
@@ -807,7 +876,7 @@ function smoothSection(c, m) {
 function renderAudio(c) {
   const m = media(c.mediaId);
   bodyEl.appendChild(sect('Audio',
-    ...propRow('Volume (%)', ensureProp(c, 'volume', 1), { min: 0, max: 200, step: 1, mul: 100 }, c),
+    ...propRow('Volume (%)', ensureProp(c, 'volume', 1), { min: 0, max: 200, step: 1, mul: 100, clamp: true }, c),
     fieldNum('Fade in (s)', c, 'fadeIn', 0, Math.min(10, c.duration), 0.05),
     fieldNum('Fade out (s)', c, 'fadeOut', 0, Math.min(10, c.duration), 0.05),
     fieldBool('Mute', c, 'muted')));
@@ -871,14 +940,20 @@ function beatSection(c, m) {
       status.textContent = 'Listening for beats (AI)…';
       const { spect, frames } = await melSpect(x, (p) => pct(p * 0.6));
       const out = await window.api.beatModelRun(spect, frames);
-      pct(1);
-      return beatsFromLogits(out.beat, out.downbeat);
+      const ai = beatsFromLogits(out.beat, out.downbeat);
+      if (localStorage.getItem('mixtape.beatCheck') === '0') { pct(1); return ai; }
+      // cross-check with the steady built-in finder: if the AI grid has off-beats or half/double tempo, use the steady one
+      status.textContent = 'Checking the AI against the steady beat…';
+      const steady = await analyzeBeats(await decodeMono(url), (p) => pct(0.6 + p * 0.4));
+      if (aiLooksOff(ai, steady)) { steady.aiFallback = true; return steady; }
+      return ai;
     })();
     beatJobs.set(m.id, job);
     try {
       const r = await job;
       m.beats = r; commit();
-      toast(r.times.length ? `Found ${r.times.length} beats at ${r.bpm} BPM` : 'No steady beat found in this audio', r.times.length ? 'ok' : undefined);
+      if (r.aiFallback) { delete r.aiFallback; toast(`The AI found an uneven beat, so the steady beat finder was used: ${r.times.length} beats at ${r.bpm} BPM. Untick "Check the AI" to keep the AI's beats.`, 'warn', 9000); }
+      else toast(r.times.length ? `Found ${r.times.length} beats at ${r.bpm} BPM` : 'No steady beat found in this audio', r.times.length ? 'ok' : undefined);
     } catch (e) {
       toast(`Beat detection failed: ${String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').slice(0, 300)}`, 'error', 8000);
     } finally { beatJobs.delete(m.id); build(true); }
@@ -889,6 +964,11 @@ function beatSection(c, m) {
   const btn = (label, title, fn, dis = false) => el('button', { class: 'btn small', title, disabled: dis, onclick: fn }, label);
   const rows = [
     el('div', { class: 'prop wide' }, el('span', { class: 'plabel' }, 'Detector'), engSel, el('span')),
+    ...(engine === 'model' ? [(() => {
+      const cb = el('input', { type: 'checkbox', checked: localStorage.getItem('mixtape.beatCheck') !== '0' });
+      cb.addEventListener('change', () => localStorage.setItem('mixtape.beatCheck', cb.checked ? '1' : '0'));
+      return el('label', { class: 'check', title: 'Also run the built-in finder. If the AI marks off-beats or half or double the tempo, the steady built-in beats are used instead.' }, cb, 'Check the AI against the steady beat');
+    })()] : []),
     el('div', { class: 'field-row' }, ...(needDownload ? [dl] : []), detect), prog, status];
   if (st && st.installed && !st.runtime) rows.push(el('div', { class: 'hint warn' }, `The AI runtime did not load (${st.runtimeError}). Use the built-in detector.`));
   rows.push(
@@ -1056,7 +1136,10 @@ function renderDetails() {
       el('div', { class: 'field-row' }, el('button', { class: 'btn small', title: 'Every app setting: looks, shortcuts, plugins, updates (Ctrl+,)', onclick: () => import('./settings.js').then((m) => m.openSettings()) }, 'All settings…'))),
     sect('Preview copies', ...previewCopyRows()),
     sect('Editor',
-      fieldSelect('Slider speed', sens, 'v', SLIDER_SENS, () => { sliderPrefs.sens = Number(sens.v); }),      fieldSelect('Picture length', mediaPrefs, 'picLen', [['bar', 'Until the next bar start'], ['beat', 'Until the next beat'], ['5', '5 seconds']], saveMediaPrefs),
+      fieldSelect('Slider speed', sens, 'v', SLIDER_SENS, () => { sliderPrefs.sens = Number(sens.v); }),
+      ((d) => fieldSelect('Ruler direction', d, 'v', [['dial', 'Drag left to raise (like a dial, Alight Motion)'], ['push', 'Drag right to raise (like the value boxes)']], () => { sliderPrefs.dir = d.v; }))({ v: sliderPrefs.dir }),
+      ((g) => fieldSelect('Grouping a layer with an outside parent', g, 'v', [['bake', 'Keep its motion, drop the link'], ['bring', 'Bring the parent into the group']], () => localStorage.setItem('mixtape.groupParents', g.v)))({ v: localStorage.getItem('mixtape.groupParents') || 'bake' }),
+      ((t) => fieldSelect('Selecting another layer', t, 'v', [['last', 'Keep the inspector tab you used last'], ['basic', 'Open Basic for a different kind of layer']], () => localStorage.setItem('mixtape.inspTab', t.v)))({ v: localStorage.getItem('mixtape.inspTab') || 'last' }),      fieldSelect('Picture length', mediaPrefs, 'picLen', [['bar', 'Until the next bar start'], ['beat', 'Until the next beat'], ['5', '5 seconds']], saveMediaPrefs),
       fieldSelect('New pictures', mediaPrefs, 'fitImage', [['fit', 'Fit inside the canvas'], ['fill', 'Fill the canvas']], saveMediaPrefs),
       fieldSelect('New videos', mediaPrefs, 'fitVideo', [['fit', 'Fit inside the canvas'], ['fill', 'Fill the canvas']], saveMediaPrefs),      fieldBool('Ripple edits', rip, 'v', () => setRipple(rip.v)),      fieldBool('Pause returns to start', ret, 'v', () => setReturnOnStop(ret.v)),      ((em) => fieldSelect('Scrub past the edge', em, 'v', [['jump', 'Jump 75% of the view'], ['smooth', 'Scroll smoothly']], () => setEdgeMode(em.v)))({ v: edgeMode() }),      gpuLine()),
     sect('Session log', fieldBool('Record session log', { v: sessionLogOn() }, 'v', async () => { await setSessionLog(!sessionLogOn()); build(true); }),

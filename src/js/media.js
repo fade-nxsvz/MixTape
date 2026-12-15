@@ -201,7 +201,8 @@ export function pictureLength(start) {
   if (mediaPrefs.picLen !== '5') {
     const minLen = 2 / (state.project.fps || 30);
     const next = beatTimesLocal().find((b) => b.t > start + minLen && (mediaPrefs.picLen === 'beat' || b.down));
-    if (next) return next.t - start;
+    // end on a whole frame: beat times come from the audio and usually fall between frames
+    if (next) { const fps = state.project.fps || 30; return Math.max(minLen, Math.round(next.t * fps) / fps - start); }
   }
   return 5;
 }

@@ -107,6 +107,20 @@ MixTape is free software: you can redistribute it and/or modify it under the ter
   - Cracks run ahead of the break. When Glass Shatter is the layer's first effect, parts of the layer that are off screen still break into shards that can fall into view.
 - **Export**: 720p, 1080p, 1440p or 4K, at 24, 25, 30, 50, 60, 90 or 120 fps, as MP4, MOV, MKV or WebM. Codecs are H.264, H.265/HEVC, ProRes 422 HQ, ProRes 4444 and VP9 (the last two keep transparency), encoded on the CPU or the GPU (AMD AMF / NVIDIA NVENC / Intel QSV, whichever is available). Bitrate can be lower, recommended, higher or custom, and audio is mixed in AAC.
 
+## New in 0.10
+
+- **Transitions between clips**: on the Transitions tab, "Between clips" blends the selected clip into the one touching it (Dissolve, Push, Zoom through, Whip, Flash, Blur, Spin, Glitch). The later clip moves to the track above so the two overlap.
+- **Pen masks**: Mask tab › Pen. Click points on the preview, click the first point to close. Smooth or sharp corners, and the path can be keyframed.
+- **Keyframe copy and paste**: right-click a layer, or Ctrl+Alt+C / Ctrl+Alt+V. Keys paste at the playhead onto every selected layer.
+- **Speed ramps**: Speed tab tiles (Montage, Hero, Bullet, Flash in, Flash out, Velocity hit), written as time-remap keyframes you can still edit.
+- **Apply to all selected**: effect, filter and In/Out animation tiles change every selected layer in one undo step.
+- **Steadier beats**: the built-in finder keeps the beat at 0 s and starts bars on the first beat. "Check the AI against the steady beat" (on by default) switches to the steady grid when the AI marks off-beats or half/double tempo.
+- **Frame snap** now also covers beat and edge snapping, drops, beat jumps and picture lengths.
+- New animations: Zoom punch (no fade) and Impact shake.
+- New options in Details › Editor: ruler direction (Alight Motion dial or drag-right-to-raise), what grouping does with an outside parent, and which inspector tab opens for a different kind of layer.
+- Fixes: the preview shows the first frame right after adding a clip; groups keep layer masks from outside the group; Elastic lands on its key; typed effect values stay in range; the drop overlay hides after timeline drops; inspector rows don't jump on keyframes; the export note reports the slowest 3-frame stretch.
+- Also in this release: live collaboration, the CapCut PC / After Effects / DaVinci Resolve looks, `.blend` import, 3D scene camera modes, manga panels in any project and projects as layers (sections below).
+
 ## Where things moved (0.9)
 
 - **Home**: the left column starts a new tape. Drop a clip on it (or click it) for a project at that clip's exact size and frame rate with the clip already placed, or pick a blank format. Ctrl+N makes a blank project in the last format you picked. The shelf on the right lists your projects; just start typing to filter it, ↑ ↓ to pick, Enter to open.
@@ -117,7 +131,27 @@ MixTape is free software: you can redistribute it and/or modify it under the ter
 - **Timeline**: dragging the playhead past the edge jumps the view 75% that way (Preferences → Scrub past the edge → Scroll smoothly for the old way). The strip under the toolbar shows the whole project; drag its window to pan, its edges to zoom. `\` zooms to fit, Shift+`\` to the selected layers. The small slider at the right end of the toolbar makes tracks taller or shorter (50–300 %); it sticks at 100 %, and clicking its icon or double-clicking it goes back there.
 - **Settings** (the gear on the home screen or in the editor's top bar, Menu → Settings…, or Ctrl+,): one page with every app setting. Appearance, editing preferences, keyboard shortcuts, importing and exporting packs, plugins (install from a .zip or a folder, remove, restart to load) and updates.
 - **Theme**: dark, light or same as Windows, from the sun / moon button or Settings.
-- **UI look** (Settings → Appearance, or Details → Look): six looks that change type, corners, accent colour and a few layouts while keeping everything in the same place. Studio (the default), Soft (rounded, picture-card shelf, labelled rail), Cassette (warm amber, new-tape column on the right), Compact (tight rows), Ink (black and white) and Neon (pink with a glow). Each works in dark and light. **Interface size** zooms the whole window from 90% to 125%.
+- **UI look** (Settings → Appearance, or Details → Look): nine looks that change type, corners, colours and a few layouts while keeping everything in the same place. MixTape's own: MixTape-Studio (the default), MixTape-Soft (rounded, picture-card shelf, labelled rail), MixTape-Cassette (warm amber, new-tape column on the right), MixTape-Compact (tight rows), MixTape-Ink (black and white) and MixTape-Neon (pink with a glow). For people coming from other editors: CapCut PC (rounded panel cards on near-black, cyan), After Effects (neutral greys, blue selection and playhead, muted layer-bar colours) and DaVinci Resolve (blue-greys, orange highlights, red playhead, blue video and green audio clips). Their colours are taken from what those apps look like, not copied from their files. Each look works in dark and light. **Interface size** zooms the whole window from 90% to 125%.
+
+## 3D models, manga panels and other projects in any edit
+
+- **3D models**: drop a model file on the window, or use Menu → Import 3D model… or Elements → 3D model. It arrives as a 3D scene layer at the playhead. GLB, glTF, OBJ, FBX and STL work directly. glTF keeps its own size and place (1 unit = 1 metre); OBJ, FBX and STL are fitted to 2 units, because they have no fixed unit.
+- **Blender files (.blend)**: MixTape runs your own Blender (free, from blender.org) in the background and converts the file to a `.glb` in `Documents\MixTape\Models`. Scripts saved inside the .blend never run. Blender lights are left out (the layer has its own). Procedural materials, particles, hair and simulations don't carry over to glTF, so bake them in Blender first. When you save the .blend again, the model updates the next time the project opens. A collaborator gets the `.glb`, so they don't need Blender. If MixTape can't find Blender, it asks you to pick `blender.exe`. Or you can export a `.glb` from Blender yourself (File → Export → glTF 2.0).
+- **One camera for everything**: a 3D scene layer's Camera setting (Basic tab, or the 3D editor's Scene panel) can be the scene's own camera, **the timeline's 3D camera**, or **the camera from the model file** (for example the camera you animated in Blender). Imported models use the timeline's 3D camera, so one 3D camera layer moves 3D models and 3D (card) layers together, in the same space. Place X/Y/Z puts the scene's centre in that space, in pixels like 3D layers. Scale sets how many pixels one unit is. The scene still draws at its own place in the layer stack: cards can't pass inside it. In the 3D editor, Camera view shows the timeline camera too. Each model can also keep its size and place from the file, and pick which animation to play.
+- **Manga panels in any project**: the Animate tab now shows everywhere. Select a picture and click **Make a manga panel**. It becomes a group of its own with its own parts, fill, camera drift and loop, so an edit can have many panels in a row. Motions repeat, so a panel you stretch on the timeline keeps moving. Remove motion only takes away the keys the tab made.
+- **Add a project as a layer** (Menu, or Elements → Another project): bring a saved project in at the playhead without changing it. A 3D scene project comes in as its 3D layer. A manga project comes in as a manga panel. Anything else comes in as one group. A project of a different size is scaled to fit, and its media files are added with it.
+
+## Collaboration
+
+Two people can edit one project at the same time, each on their own PC, with the same MixTape version.
+
+- **Start**: in the editor, click **Collaborate** in the top bar, type your name and click **Make an invite code**. Send the code to your friend (Discord, a message…).
+- **Join**: on the home screen, click **Join a friend**, paste the invite code and click **Make my reply code**. Send that back; when the host pastes it and clicks **Connect**, the project opens. The guest gets their own copy in their projects, named "… (shared)".
+- **Media**: files the other person doesn't have are copied to them over the same link, into `Documents\MixTape\Shared media`. A file already there with the same name and size isn't copied again.
+- **While connected**: every finished change shows up on the other side. Changes name the layers, effects and tracks they touch, so editing different layers at the same time doesn't overwrite anything. Ctrl+Z undoes only your own steps. The other person's selected layers have an outline in their colour (orange in most looks) on the timeline and the canvas, their playhead is a thin labelled line, and a dot marks the Library and Inspector tab they have open. The button in the top bar shows their name and what they're on; click it for details, to jump to their playhead, select what they have, or end the session.
+- **Ending**: either person can end it, or it ends when one closes the project. Both keep their copy.
+
+How it connects: the two codes set up a direct WebRTC link between the two PCs; there's no MixTape server. To find each other across the internet, each PC asks a public STUN server (Google's or Cloudflare's) for its outside address; no project data goes there. Some school, work and mobile networks block direct links. If connecting fails, try another network, or put both PCs on the same VPN (for example Tailscale). The host's copy is the reference: after changes, the host sends a short hash of the project, and if the guest's copy differs, the guest takes the host's version. `src/js/collab.js` and `src/js/jsonpatch.js` have the details.
 
 ## Preview copies
 

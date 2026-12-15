@@ -25,7 +25,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 // ---------- export ----------
 // A media entry as it goes into a pack: what it is, not where it was.
 function shareMedia(m) {
-  const { proxy, scrub, scrubState, scrubShort, missing, ...rest } = m;
+  const { proxy, scrub, scrubState, scrubShort, missing, source, ...rest } = m;
   return { ...rest, path: '', name: m.name || base(m.path) };
 }
 // Generated files (smooth slow motion) live on this PC only: the copy remakes them when needed.

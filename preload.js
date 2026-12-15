@@ -98,6 +98,19 @@ contextBridge.exposeInMainWorld('api', {
   findMedia: (items, dirs) => inv('media:find', items, dirs),
   locateMedia: (name, type) => inv('media:locate', name, type),
 
+  // Blender files as 3D models (blend.js)
+  blendStatus: () => inv('blend:status'),
+  blendLocate: () => inv('blend:locate'),
+  blendConvert: (file) => inv('blend:convert', file),
+
+  // collaboration (collab.js): media a friend sends goes to Documents\MixTape\Shared media
+  collabFileFind: (name, size) => inv('collab:fileFind', name, size),
+  collabFileOpen: (name, size) => inv('collab:fileOpen', name, size),
+  collabFileWrite: (token, data) => inv('collab:fileWrite', token, data),
+  collabFileDone: (token) => inv('collab:fileDone', token),
+  collabFileAbort: (token) => inv('collab:fileAbort', token),
+  collabSharedFolder: () => inv('collab:sharedFolder'),
+
   // updates (updater.js)
   updateCheck: (opts) => inv('update:check', opts),
   updateDownload: () => inv('update:download'),

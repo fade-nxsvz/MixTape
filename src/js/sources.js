@@ -54,6 +54,8 @@ export function mediaElFor(clip, m) {
     if (mediaErrors.length > 200) mediaErrors.shift();
   });
   if (S.generated) el.addEventListener('error', () => { missing.add(S.path); dropEl(clip.id); if (S.scrub) scrubLost(S.path); }, { once: true });
+  // the player may already be idle when the first frame decodes: ask for one more render
+  el.addEventListener('loadeddata', () => window.dispatchEvent(new Event('mt-media-ready')), { once: true });
   el.src = src;
   holder.appendChild(el);
   els.set(clip.id, { el, src });

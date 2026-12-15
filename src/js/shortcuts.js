@@ -22,6 +22,8 @@ export const ACTIONS = [
   { id: 'copy', label: 'Copy', keys: ['Ctrl+C'], group: 'Editing' },
   { id: 'paste', label: 'Paste', keys: ['Ctrl+V'], group: 'Editing' },
   { id: 'pasteAttrs', label: 'Paste attributes', keys: ['Ctrl+Shift+V'], group: 'Editing' },
+  { id: 'copyKeys', label: 'Copy keyframes', keys: ['Ctrl+Alt+C'], group: 'Editing' },
+  { id: 'pasteKeys', label: 'Paste keyframes at the playhead', keys: ['Ctrl+Alt+V'], group: 'Editing' },
   { id: 'group', label: 'Group', keys: ['Ctrl+G'], group: 'Editing' },
   { id: 'ungroup', label: 'Ungroup', keys: ['Ctrl+Shift+G'], group: 'Editing' },
   { id: 'undo', label: 'Undo', keys: ['Ctrl+Z'], group: 'Editing' },

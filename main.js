@@ -9,6 +9,11 @@ const { spawn, spawnSync } = require('child_process');
 const { Readable } = require('stream');
 
 const SRC = path.join(__dirname, 'src');
+
+// Printing must never crash the app: when whatever started MixTape has closed its end of the output pipe
+// (a terminal closed, a script that returned early), a write throws EPIPE.
+for (const s of [process.stdout, process.stderr]) if (s && s.on) s.on('error', () => {});
+function safeLog(...a) { try { console.log(...a); } catch { /* output pipe closed */ } }
 const SELFTEST = process.argv.find((a) => a.startsWith('--selftest='));
 
 protocol.registerSchemesAsPrivileged([
@@ -90,8 +95,8 @@ function createWindow() {
   win.webContents.on('console-message', (e) => { if (e.level === 'error' || e.level === 3) crashLog(`renderer error: ${e.message} ${e.sourceId}:${e.lineNumber}`); });
   app.on('child-process-gone', (e, d) => crashLog(`child process gone: ${d.type} ${d.reason} (exit ${d.exitCode})`));
   if (SELFTEST) {
-    win.webContents.on('console-message', (e) => console.log('[renderer]', e.message, `${e.sourceId}:${e.lineNumber}`));
-    win.webContents.on('render-process-gone', (e, d) => console.log('[renderer gone]', JSON.stringify(d)));
+    win.webContents.on('console-message', (e) => safeLog('[renderer]', e.message, `${e.sourceId}:${e.lineNumber}`));
+    win.webContents.on('render-process-gone', (e, d) => safeLog('[renderer gone]', JSON.stringify(d)));
   }
 }
 
@@ -191,7 +196,7 @@ ipcMain.handle('shell:reveal', (e, p) => { if (p) shell.showItemInFolder(p); });
 // ---------- IPC: media ----------
 ipcMain.handle('media:open', async (e, kind) => {
   const all = [...MEDIA_EXT.video, ...MEDIA_EXT.audio, ...MEDIA_EXT.image];
-  const filters = kind === 'model' ? [{ name: '3D models', extensions: ['glb', 'gltf', 'obj', 'fbx', 'stl'] }, { name: 'All files', extensions: ['*'] }]
+  const filters = kind === 'model' ? [{ name: '3D models', extensions: ['glb', 'gltf', 'obj', 'fbx', 'stl', 'blend'] }, { name: 'All files', extensions: ['*'] }]
     : kind === 'image' ? [{ name: 'Images', extensions: MEDIA_EXT.image }, { name: 'All files', extensions: ['*'] }]
     : kind === 'audio'
     ?[{ name: 'Audio', extensions: MEDIA_EXT.audio }, { name: 'All files', extensions: ['*'] }]
@@ -440,6 +445,69 @@ ipcMain.handle('project:list', async () => {
   } catch { return []; }
 });
 ipcMain.handle('project:trash', async (e, file) => { if (file && file.endsWith('.mixtape')) await shell.trashItem(file); return true; });
+
+// ---------- IPC: collaboration (collab.js) ----------
+// Media files a friend sends during a shared session are written to Documents\MixTape\Shared media. The name
+// comes from the other computer, so only its file name part is kept, cleaned, and it must be a media type.
+function sharedMediaDir() { return path.join(app.getPath('documents'), 'MixTape', 'Shared media'); }
+const ALL_MEDIA_EXT = new Set([...MEDIA_EXT.video, ...MEDIA_EXT.audio, ...MEDIA_EXT.image, 'glb', 'obj', 'fbx', 'stl']); // models too (a .blend arrives as its converted .glb)
+function cleanSharedName(name) {
+  let n = path.basename(String(name || '')).replace(/[\\/:*?"<>|\x00-\x1f]/g, '').replace(/^[.\s]+|[.\s]+$/g, '').slice(-120);
+  const ext = path.extname(n).slice(1).toLowerCase();
+  if (!n || !ALL_MEDIA_EXT.has(ext)) return null;
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(n)) n = `_${n}`;
+  return n;
+}
+const incoming = new Map(); // token → { stream, part, file, size, written }
+ipcMain.handle('collab:fileFind', async (e, name, size) => {
+  const n = cleanSharedName(name);
+  if (!n) return null;
+  const file = path.join(sharedMediaDir(), n);
+  try { const st = await fsp.stat(file); return st.size === Number(size) ? file : null; } catch { return null; }
+});
+ipcMain.handle('collab:fileOpen', async (e, name, size) => {
+  const n = cleanSharedName(name);
+  size = Number(size);
+  if (!n) throw new Error('Not a media file name');
+  if (!Number.isFinite(size) || size <= 0 || size > 64 * 1024 ** 3) throw new Error('Bad file size');
+  const dir = sharedMediaDir();
+  await fsp.mkdir(dir, { recursive: true });
+  const ext = path.extname(n); const stem = n.slice(0, -ext.length);
+  let file; let i = 0;
+  do { file = path.join(dir, i ? `${stem} (${i})${ext}` : n); i++; } while (fs.existsSync(file) || fs.existsSync(file + '.part'));
+  const part = file + '.part';
+  const stream = fs.createWriteStream(part);
+  const token = crypto.randomUUID();
+  incoming.set(token, { stream, part, file, size, written: 0 });
+  return token;
+});
+ipcMain.handle('collab:fileWrite', async (e, token, data) => {
+  const f = incoming.get(token);
+  if (!f) throw new Error('No such transfer');
+  const buf = Buffer.from(data);
+  if (f.written + buf.length > f.size) throw new Error('More data than the file size');
+  f.written += buf.length;
+  if (!f.stream.write(buf)) await new Promise((r) => f.stream.once('drain', r));
+  return f.written;
+});
+ipcMain.handle('collab:fileDone', async (e, token) => {
+  const f = incoming.get(token);
+  if (!f) throw new Error('No such transfer');
+  incoming.delete(token);
+  await new Promise((r) => f.stream.end(r));
+  if (f.written !== f.size) { await fsp.unlink(f.part).catch(() => {}); throw new Error('The file arrived incomplete'); }
+  await fsp.rename(f.part, f.file);
+  return f.file;
+});
+ipcMain.handle('collab:fileAbort', async (e, token) => {
+  const f = incoming.get(token);
+  if (!f) return false;
+  incoming.delete(token);
+  await new Promise((r) => f.stream.end(r));
+  await fsp.unlink(f.part).catch(() => {});
+  return true;
+});
+ipcMain.handle('collab:sharedFolder', async () => { await fsp.mkdir(sharedMediaDir(), { recursive: true }); return shell.openPath(sharedMediaDir()); });
 
 // ---------- IPC: built-in SFX ----------
 ipcMain.handle('sfx:list', async () => {
@@ -825,6 +893,7 @@ require('./tools.js')({ ipcMain, app, dialog, shell, getWin: () => win, getFfmpe
 require('./bgremove.js')({ ipcMain, app, dialog, nativeImage, getWin: () => win });
 require('./beatmodel.js')({ ipcMain, app, getWin: () => win });
 require('./packs.js')({ ipcMain, app, dialog, getWin: () => win });
+require('./blend.js')({ ipcMain, app, dialog, getWin: () => win, readSettings, writeSettings });
 require('./updater.js')({ ipcMain, app, shell, net, getWin: () => win, readSettings, writeSettings, selftest: !!SELFTEST });
 // ---------- plugins (plugins.js): optional add-ons from %APPDATA%\MixTape\plugins ----------
 const pluginFiles = require('./plugins.js')({ ipcMain, app, dialog, shell, nativeImage, getWin: () => win, getFfmpeg: () => FFMPEG, getFfprobe: () => FFPROBE, readSettings, writeSettings, probeFile });

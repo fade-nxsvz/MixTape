@@ -79,7 +79,10 @@ export function stutterFit(u, n) {
 export function elasticW(u, w, a, h = 1) {
   w = Math.max(0.01, w); a = clamp(a, 0.005, 1); h = clamp(h, 0, 3);
   const k = -Math.log(a) / w;
-  const d = -Math.exp(-k * Math.max(0, u)) * Math.cos((2 * PI * u) / w);
+  let d = -Math.exp(-k * Math.max(0, u)) * Math.cos((2 * PI * u) / w);
+  // fade the last swing out so the curve lands exactly on the key instead of jumping on the last frame
+  const f0 = 1 - Math.min(0.25, w * 0.5);
+  if (u > f0 && u > w / 4) { const x = Math.min(1, (u - f0) / (1 - f0)); d *= 1 - x * x * (3 - 2 * x); }
   return 1 + d * (u < w / 4 ? 1 : h); // the first crossing of 1 is at w/4, where d is 0
 }
 // A repeating wave between a low line (from 0 up to e) and the end value. m: 1 = round waves, 0 = pointed.
@@ -175,6 +178,8 @@ export function evalProp(p, t) {
   if (typeof p !== 'object' || !('v' in p)) return p;
   const k = p.k;
   if (!k || k.length === 0) return p.v;
+  // p.cyc: the keys repeat every cyc seconds (manga motions: their first and last keys are equal, so it's seamless)
+  if (p.cyc > 0 && t > p.cyc) t %= p.cyc;
   if (t <= k[0].t) return k[0].v;
   const last = k[k.length - 1];
   if (t >= last.t) return last.v;
@@ -193,6 +198,7 @@ export const hasKeys = (p) => !!(p && p.k && p.k.length);
 const copyVal = (v) => (Array.isArray(v) ? v.slice() : v);
 
 export function setKey(p, t, v, e) {
+  if (p.cyc && t > p.cyc + 1e-6) delete p.cyc; // a key past the loop: the property stops repeating
   const i = keyIndexAt(p, t);
   if (i >= 0) { p.k[i].v = copyVal(v); if (e) p.k[i].e = e; return; }
   const prev = p.k.filter((key) => key.t < t).pop();
@@ -261,11 +267,17 @@ export function srcRange(c) {
   return [lo, hi];
 }
 // The slowest forward speed in the clip (for how many in-between frames smooth slow-mo needs).
-export function slowestRate(c) {
+// win (seconds, optional): average the speed over that stretch, so the instant an eased key stops for doesn't count
+// as the clip's slowest part (the export note uses 3 frames).
+export function slowestRate(c, win = 0) {
   if (!remapped(c)) return c.speed || 1;
   let lo = Infinity;
   const n = Math.max(32, Math.ceil(c.duration * 30));
-  for (let i = 0; i <= n; i++) { const r = Math.abs(srcRate(c, (c.duration * i) / n)); if (r > 0.02) lo = Math.min(lo, r); }
+  for (let i = 0; i <= n; i++) {
+    const t = (c.duration * i) / n;
+    const r = win > 0 ? Math.abs((srcTime(c, Math.min(c.duration, t + win / 2)) - srcTime(c, Math.max(0, t - win / 2))) / (Math.min(c.duration, t + win / 2) - Math.max(0, t - win / 2) || 1)) : Math.abs(srcRate(c, t));
+    if (r > 0.02) lo = Math.min(lo, r);
+  }
   return Number.isFinite(lo) ? lo : 1;
 }
 

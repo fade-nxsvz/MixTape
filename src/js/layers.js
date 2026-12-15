@@ -66,6 +66,18 @@ export function groupClips(ids) {
   const picks = [];
   tracks.forEach((t, ti) => t.clips.forEach((c) => { if (ids.includes(c.id) && isVisualKind(c.kind) && !t.locked) picks.push({ c, t, ti }); }));
   if (!picks.length) return null;
+  // Details > Editor can ask grouping to bring an outside parent along (when all its children are going in)
+  // instead of baking its motion into the layers
+  if (localStorage.getItem('mixtape.groupParents') === 'bring') {
+    for (let added = true; added;) {
+      added = false; const ids2 = new Set(picks.map((p) => p.c.id));
+      tracks.forEach((t, ti) => t.clips.forEach((par) => {
+        if (ids2.has(par.id) || t.locked) return;
+        const kids = []; for (const tt of tracks) for (const c of tt.clips) if (c.parent === par.id) kids.push(c);
+        if (kids.length && kids.every((c) => ids2.has(c.id))) { picks.push({ c: par, t, ti }); added = true; }
+      }));
+    }
+  }
   const set = new Set(picks.map((p) => p.c.id));
   // links that would cross the group boundary are baked so nothing moves
   walkClips((c) => { if (c.parent && set.has(c.id) !== set.has(c.parent) && tracks.some((t) => t.clips.includes(c))) clearParent(c); });

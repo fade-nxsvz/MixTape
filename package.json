@@ -1,7 +1,7 @@
 {
   "name": "mixtape",
   "productName": "MixTape",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Desktop motion-graphics video editor",
   "main": "main.js",
   "scripts": {

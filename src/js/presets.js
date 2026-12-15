@@ -49,8 +49,8 @@ export const ANIMS = {
   zoomIn: 'Zoom in', zoomOut: 'Zoom out', pop: 'Pop', spin: 'Spin', bounce: 'Bounce', rise: 'Rise', drop: 'Drop',
   wipeLeft: 'Wipe left', wipeRight: 'Wipe right', wipeUp: 'Wipe up', wipeDown: 'Wipe down', blur: 'Blur', flipX: 'Flip (squash)',
   flip3dH: 'Flip 3D sideways', flip3dV: 'Flip 3D up', flipOver: 'Flip over',
-  flash: 'Flash', expPunch: 'Exposure punch', lensWarp: 'Lens warp', zoomPunch: 'Zoom punch', swing: 'Swing in', roll: 'Roll 180°',
-  shake: 'Shake', springUp: 'Spring up', whipLeft: 'Whip left', whipRight: 'Whip right', glitch: 'Glitch',
+  flash: 'Flash', expPunch: 'Exposure punch', lensWarp: 'Lens warp', zoomPunch: 'Zoom punch', zoomPunchHard: 'Zoom punch (no fade)', swing: 'Swing in', roll: 'Roll 180°',
+  shake: 'Shake', shakeHit: 'Impact shake', springUp: 'Spring up', whipLeft: 'Whip left', whipRight: 'Whip right', glitch: 'Glitch',
   typewriter: 'Typewriter (text)',
 };
 // Effects an animation adds to the layer while it plays (drawn after the layer's own effects).
@@ -101,12 +101,16 @@ export function animState(clip, lt, project) {
       // the picture bulges through a wide lens and relaxes
       case 'lensWarp': st.fx.push(fxp('wide_angle', { strength: -67 * k, radius: Math.max(W, H) * 0.6 })); st.scale *= 1 + 0.06 * k; break;
       case 'zoomPunch': st.scale *= 1 + 0.75 * k; st.blur += k * 25; st.opacity *= 1 - k; break;
+      // for beat cuts: the same punch without the fade, so the cut never opens on a black frame
+      case 'zoomPunchHard': st.scale *= 1 + 0.35 * k; st.blur += k * 18; break;
       // flies in from a corner, turning as it lands
       case 'swing': st.dx += dirSign * k * W * 0.47; st.dy -= dirSign * k * H * 0.8; st.rot += dirSign * k * 42; break;
       // half a turn: winds up a little the other way first on the way out
       case 'roll': st.rot += isIn ? -180 * k : 180 * k - 12 * Math.sin(Math.PI * Math.min(1, k * 1.6)); st.blur += k * 8; break;
       // a camera shake that dies away
       case 'shake': { const a = k * Math.min(W, H) * 0.035; st.dx += Math.sin(lt * 61) * a; st.dy += Math.cos(lt * 47) * a; st.rot += Math.sin(lt * 39) * 4 * k; break; }
+      // a short, hard hit: small and fast, dying away (for cuts on a beat)
+      case 'shakeHit': { const a = k * k * Math.min(W, H) * 0.02; st.dx += Math.sin(lt * 113) * a; st.dy += Math.cos(lt * 97) * a; st.rot += Math.sin(lt * 83) * 1.5 * k * k; break; }
       case 'springUp': st.dy += dirSign * (1 - backOut(p)) * H; break;
       // a fast slide with motion blur along it
       case 'whipLeft': st.dx += dirSign * k * W * 0.6; st.fx.push(fxp('directional_blur', { strength: 260 * k, angle: 0 })); st.opacity *= 1 - k * 0.4; break;

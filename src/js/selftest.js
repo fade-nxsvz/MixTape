@@ -250,10 +250,12 @@ async function rulerTests({ log }) {
   if (typeof S.rulerUnit !== 'function') return;
   const u1 = S.rulerUnit(0, 10000, 1); const u2 = S.rulerUnit(0, 1, 0.01); const u3 = S.rulerUnit(-360, 360, 1);
   log('ruler: tick units fit the range', u1.unit >= 5 && u2.unit === 0.01 && u3.unit === 1 && u3.major === 10, { u1, u2, u3 });
-  const o = { unit: 1, pxPerUnit: 8, k: 1, min: 0, max: 100, step: 1 };
+  const o = { unit: 1, pxPerUnit: 8, k: 1, min: 0, max: 100, step: 1, dir: 'dial' };
   const a = S.rulerValue(50, -80, o); const b = S.rulerValue(50, -80, { ...o, k: 0.1 }); const c = S.rulerValue(95, -800, o); const d = S.rulerValue(5, 800, o);
   const e = S.rulerValue(3, -13, { ...o, max: 24 });
   log('ruler: drag maths (dial direction, fine, clamp, integer)', a === 60 && b === 51 && c === 100 && d === 0 && Number.isInteger(e), { a, b, c, d, e });
+  const pu = S.rulerValue(50, 80, { ...o, dir: 'push' });
+  log('ruler: push direction raises the value when dragged right', pu === 60, { pu });
 
   const changes = [];
   const sens0 = S.sliderPrefs.sens; S.sliderPrefs.sens = 1;
@@ -284,7 +286,7 @@ async function rulerTests({ log }) {
 async function layoutTests({ log }) {
   const rail = document.getElementById('rail');
   const drawer = document.getElementById('drawer');
-  log('layout: rail with search + 11 tabs (project-type tabs hidden)', !!rail && [...rail.querySelectorAll('button')].filter((b) => !b.hidden).length === 12, { buttons: rail && [...rail.querySelectorAll('button')].filter((b) => !b.hidden).length });
+  log('layout: rail with search + 12 tabs (Animate shows in every project)', !!rail && [...rail.querySelectorAll('button')].filter((b) => !b.hidden).length === 13, { buttons: rail && [...rail.querySelectorAll('button')].filter((b) => !b.hidden).length });
   if (!rail || !drawer) return;
   showTab('media'); await sleep(80);
   const stageW0 = document.getElementById('stage').getBoundingClientRect().width;
@@ -1535,6 +1537,101 @@ async function remapTests({ log, join }) {
   }
 }
 
+// Fixes and features from the 2026-12-14 persona review.
+async function reviewFixTests({ log, join, W, H, px }) {
+  const made = [];
+  const K = await import('./keyframes.js');
+  const B = await import('./beats.js');
+  try {
+    // elastic lands on its key
+    let worst = 0; let end = 0;
+    for (const w of [0.2, 0.3, 0.4, 0.5]) for (const a of [0.1, 0.3, 0.6]) { end = Math.max(end, Math.abs(K.elasticW(1, w, a) - 1)); worst = Math.max(worst, Math.abs(K.elasticW(0.97, w, a) - 1)); }
+    log('elastic ease ends on its key', end < 1e-3 && worst < 0.02, { end, worst });
+    // built-in beats: a steady 120 BPM loop from 0 s, bars from the first beat
+    const SR = B.SR; const x = new Float32Array(SR * 20);
+    for (let b = 0; b < 40; b++) { const o = Math.round(b * 0.5 * SR); for (let i = 0; i < 800; i++) x[o + i] += Math.sin(i * 0.3) * Math.exp(-i / 150) * 0.9; }
+    for (let b = 0; b < 80; b++) { const o = Math.round((b * 0.25 + 0.125) * SR); for (let i = 0; i < 200 && o + i < x.length; i++) x[o + i] += Math.sin(i * 1.7) * 0.08 * Math.exp(-i / 40); }
+    const bt = await B.analyzeBeats(x);
+    const bars = bt.times.filter((_, i) => bt.down[i]);
+    log('beats: built-in finds every beat of a steady 120 BPM loop, from 0 s', Math.abs(bt.bpm - 120) < 0.6 && bt.times[0] < 0.02 && bars.slice(0, 4).every((t, i) => Math.abs(t - i * 2) < 0.03), { bpm: bt.bpm, first: bt.times[0], bars: bars.slice(0, 4) });
+    const ai = { times: [], down: [] }; for (let t = 0; t < 20; t += 0.25) ai.times.push(t); ai.times = ai.times.filter((t, i) => i < 24 || i % 2 === 0); B.refreshBpm(ai);
+    log('beats: AI result with off-beats falls back to the steady grid', B.aiLooksOff(ai, bt) && !B.aiLooksOff({ times: bt.times.slice(), down: [] }, bt), { aiBpm: ai.bpm });
+
+    const [mi] = await importPaths([join('test.png')]);
+    const [mv] = await importPaths([join('test.mp4')]);
+    const a = addMediaClip(mi, 0); a.duration = 2; made.push(a);
+    const b = addMediaClip(mi, 0); b.start = 0; b.duration = 2; made.push(b);
+    const v = addMediaClip(mv, 0); v.start = 0; v.duration = 2; made.push(v);
+    commit();
+    // apply to all selected
+    const { applyEffect } = await import('./ops.js');
+    select(a.id); select(b.id, true); select(v.id, true);
+    applyEffect('gaussian_blur');
+    const has = [a, b, v].map((c) => { const f = findClip(c.id); return f ? f.clip.effects.some((x) => x.type === 'gaussian_blur') : null; });
+    const all = has.every(Boolean); const selIds = state.multi.length + (state.sel ? 1 : 0);
+    const { undo } = await import('./state.js');
+    undo(); await sleep(50);
+    const fa = findClip(a.id).clip; const fb = findClip(b.id).clip; const fv = findClip(v.id).clip;
+    const none = [fa, fb, fv].every((c) => !c.effects.some((f) => f.type === 'gaussian_blur'));
+    log('effect tile applies to every selected clip in one undo step', all && none, { has, selIds, none });
+    // keyframe copy and paste
+    const KC = await import('./keyclip.js');
+    select(fa.id);
+    K.setKey(fa.transform.scale, 0, 100); K.setKey(fa.transform.scale, 0.2, 140, 'easeOut'); K.setKey(fa.transform.scale, 0.5, 100);
+    commit();
+    KC.copyKeys();
+    select(fb.id); state.time = findClip(fb.id).offset + fb.start + 1; KC.pasteKeys();
+    const pk = findClip(fb.id).clip.transform.scale.k.map((k) => [+k.t.toFixed(3), k.v, k.e]);
+    log('copy three keys and paste them at the playhead on another clip', pk.length === 3 && pk[0][0] === 1 && pk[1][0] === 1.2 && pk[1][1] === 140 && pk[1][2] === 'easeOut', { pk });
+    // speed ramp
+    const { applySpeedRamp } = await import('./speedramps.js');
+    const vc = findClip(fv.id).clip; vc.in = 0;
+    const span0 = K.srcRange(vc);
+    applySpeedRamp(vc, 'hit');
+    const r0 = K.srcRate(vc, 0.05); const rMid = K.srcRate(vc, vc.duration * 0.44); const span1 = K.srcRange(vc);
+    log('speed ramp "Velocity hit" speeds up into the hit and keeps the same video', rMid > r0 * 2 && Math.abs(span1[0] - span0[0]) < 1e-3 && Math.abs(span1[1] - span0[1]) < 1e-3, { r0, rMid, span0, span1 });
+    vc.remap.k = []; commit();
+    // transition between clips: two pictures end to start
+    const p1 = addMediaClip(mi, 10); p1.start = 10; p1.duration = 2;
+    const p2 = addMediaClip(mi, 12); made.push(p1, p2);
+    const tr = findClip(p1.id).track; if (findClip(p2.id).track !== tr) { const t2 = findClip(p2.id).track; t2.clips.splice(t2.clips.indexOf(p2), 1); p2.start = 12; p2.duration = 2; tr.clips.push(p2); }
+    commit();
+    const CT = await import('./cuttrans.js');
+    select(p1.id);
+    const ok = CT.addCutTransition('dissolve', 0.5);
+    const q1 = findClip(p1.id); const q2 = findClip(p2.id);
+    log('transition between two clips overlaps them with paired animations', ok && q2.track !== q1.track && Math.abs(q2.clip.start - 11.5) < 1e-6 && q2.clip.animIn.type === 'fade' && Math.abs(q1.clip.start + q1.clip.duration - 12) < 1e-6, { start: q2.clip.start, inType: q2.clip.animIn.type });
+    // pen mask cuts the layer to the drawn triangle
+    const M = await import('./masks.js');
+    const pc = findClip(fa.id).clip; pc.effects = []; pc.transform.scale.k = [];
+    [fb, fv].forEach((c) => { const f = findClip(c.id); if (f) f.clip.hidden = true; });
+    const pm = M.makePathMask([1000, 1000]); pm.pts.v = [0.5, 0.05, 0.95, 0.95, 0.05, 0.95]; pm.smooth = false; pc.masks = [pm];
+    state.time = 0.5; renderer.render(state.project, 0.5, W, H, { mediaOf: media, pixels: px });
+    const at = (u, w) => { const i = (Math.round(w * (H - 1)) * W + Math.round(u * (W - 1))) * 4; return px[i + 3] > 0 ? px[i] + px[i + 1] + px[i + 2] : 0; };
+    const sum = (u, w) => { let s2 = 0; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) s2 += at(u + dx / W, w + dy / H); return s2; };
+    const inside = sum(0.5, 0.6); const corner = sum(0.06, 0.06);
+    // other test layers may show at the corner: compare with the same frame without this layer
+    pc.hidden = true; renderer.render(state.project, 0.5, W, H, { mediaOf: media, pixels: px });
+    const inside0 = sum(0.5, 0.6); const corner0 = sum(0.06, 0.06); pc.hidden = false;
+    log('path mask cuts the layer to a drawn triangle', M.activeMasks(pc).length === 1 && inside !== inside0 && corner === corner0, { inside, inside0, corner, corner0 });
+    pc.masks = [];
+    // group keeps a layer mask from outside the group
+    const outer = findClip(fb.id).clip; outer.hidden = false;
+    pc.matte = { layer: outer.id, mode: 'alpha', hide: true };
+    commit();
+    const { groupClips } = await import('./layers.js');
+    const g = groupClips([pc.id]); if (g) made.push(g);
+    renderer.render(state.project, 0.5, W, H, { mediaOf: media, pixels: px });
+    const shown = sum(0.5, 0.5);
+    log('group keeps a layer mask from outside the group', !!g && shown > 0, { shown });
+  } catch (err) {
+    log('review fix checks ran', false, { err: String(err && err.stack || err) });
+  } finally {
+    made.forEach((cl) => { if (findClip(cl.id)) removeClip(cl.id); });
+    select(null); commit();
+  }
+}
+
 // Save frame: the frame under the playhead becomes a full-size picture in Media.
 async function saveFrameTests({ log }) {
   const P = state.project;
@@ -1829,7 +1926,9 @@ async function newFeatureTests({ log, join, W, H, px, gl, mv, vclip, tclip, scli
   const cornerSum = () => { let s = 0; for (let y = H - 12; y < H; y++) for (let x = 0; x < 12; x++) { const i = (y * W + x) * 4; s += px[i] + px[i + 1] + px[i + 2]; } return s; };
   renderer.render(state.project, 1.0, W, H, { mediaOf: media, pixels: px });
   const before = cornerSum();
-  vclip.masks = [makeMask('ellipse', [1000, 700])];
+  // sized like the Mask tab makes it (60 % of the layer), so the corners fall outside whatever size test.mp4 is
+  const vm = media(vclip.mediaId); const vw = (vm && vm.width) || 1280; const vh = (vm && vm.height) || 720;
+  vclip.masks = [makeMask('ellipse', [Math.round(vw * 0.6), Math.round(vh * 0.6)])];
   vclip.masks[0].feather.v = 30;
   renderer.render(state.project, 1.0, W, H, { mediaOf: media, pixels: px });
   const masked = cornerSum(); const e1 = gl.getError();
@@ -2059,6 +2158,7 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
       await anchorLogTests({ log });
       await shadowShortcutTests({ log, join, W, H, px, saveCanvas });
       await remapTests({ log, join });
+      await reviewFixTests({ log, join, W, H, px });
       await saveFrameTests({ log });
       await strayParentTests({ log });
       await shatterTests({ log, join, W, H, px, saveCanvas });
@@ -2193,6 +2293,7 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
     await anchorLogTests({ log });
     await shadowShortcutTests({ log, join, W, H, px, saveCanvas });
     await remapTests({ log, join });
+    await reviewFixTests({ log, join, W, H, px });
     await saveFrameTests({ log });
     await strayParentTests({ log });
     await shatterTests({ log, join, W, H, px, saveCanvas });

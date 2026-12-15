@@ -22,13 +22,43 @@ export function makeMask(type = 'rect', size = [400, 300]) {
   };
 }
 export const MASK_PROPS = ['x', 'y', 'w', 'h', 'rotation', 'feather', 'expand', 'opacity'];
-export function activeMasks(clip) { return (clip.masks || []).filter((m) => m.on !== false); }
+// A pen (path) mask: points drawn by hand, stored as [x0, y0, x1, y1, ...] in 0..1 of the mask's box, so Position,
+// Size and Rotation still move it. pts is keyframeable: keys with the same number of points blend point by point.
+export function makePathMask(size = [400, 300]) {
+  const m = makeMask('rect', size);
+  m.type = 'path'; m.pts = prop([]); m.smooth = true; m.closed = true;
+  return m;
+}
+const pathReady = (m) => m.type !== 'path' || (Array.isArray(m.pts && m.pts.v) && ((m.pts.k && m.pts.k.length ? m.pts.k[0].v : m.pts.v).length >= 6));
+export function activeMasks(clip) { return (clip.masks || []).filter((m) => m.on !== false && pathReady(m)); }
+
+// SVG path through the points (box px). smooth: a curve through every point (Catmull-Rom as cubic Beziers).
+export function pathD(flat, w, h, smooth = true, closed = true) {
+  const P = []; for (let i = 0; i + 1 < flat.length; i += 2) P.push([flat[i] * w, flat[i + 1] * h]);
+  if (!P.length) return '';
+  const f = (v) => +v.toFixed(2);
+  let d = `M${f(P[0][0])} ${f(P[0][1])}`;
+  const n = P.length; const segs = closed ? n : n - 1;
+  for (let i = 0; i < segs; i++) {
+    const p1 = P[i]; const p2 = P[(i + 1) % n];
+    if (!smooth || n < 3) { d += ` L${f(p2[0])} ${f(p2[1])}`; continue; }
+    const p0 = P[(i - 1 + n) % n]; const p3 = P[(i + 2) % n];
+    const a = !closed && i === 0 ? p1 : p0; const b = !closed && i === segs - 1 ? p2 : p3;
+    const c1 = [p1[0] + (p2[0] - a[0]) / 6, p1[1] + (p2[1] - a[1]) / 6];
+    const c2 = [p2[0] - (b[0] - p1[0]) / 6, p2[1] - (b[1] - p1[1]) / 6];
+    d += ` C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(p2[0])} ${f(p2[1])}`;
+  }
+  return closed ? `${d} Z` : d;
+}
 
 // Mask geometry at local time lt, in the layer's local pixels (origin at the layer's centre, y down).
 export function maskShapeAt(m, lt) {
   const ex = evalProp(m.expand, lt) * 2;
   const w = Math.max(1, evalProp(m.w, lt) + ex); const h = Math.max(1, evalProp(m.h, lt) + ex);
-  return { x: evalProp(m.x, lt), y: evalProp(m.y, lt), w, h, rot: (evalProp(m.rotation, lt) * Math.PI) / 180, d: shapeD({ type: m.type, w, h, radius: m.radius, points: m.points, inner: m.inner }) };
+  const d = m.type === 'path'
+    ? pathD(evalProp(m.pts, lt) || [], w, h, m.smooth !== false, m.closed !== false)
+    : shapeD({ type: m.type, w, h, radius: m.radius, points: m.points, inner: m.inner });
+  return { x: evalProp(m.x, lt), y: evalProp(m.y, lt), w, h, rot: (evalProp(m.rotation, lt) * Math.PI) / 180, d };
 }
 
 let cv = null;
@@ -87,8 +117,11 @@ function scratch(w, h) { if (!sc1) sc1 = document.createElement('canvas'); if (s
 function scratch2(w, h) { if (!sc2) sc2 = document.createElement('canvas'); if (sc2.width !== w || sc2.height !== h) { sc2.width = w; sc2.height = h; } return sc2; }
 
 // Layers used as a layer mask (and hidden for that reason) in a list of tracks.
-export function matteSources(tracks) {
-  const out = new Set();
-  for (const tr of tracks) for (const c of tr.clips) if (c.matte && c.matte.layer && c.matte.hide !== false) out.add(c.matte.layer);
+// Layers inside groups count too, so a mask layer left outside a group stays hidden.
+export function matteSources(tracks, out = new Set(), depth = 0) {
+  for (const tr of tracks) for (const c of tr.clips) {
+    if (c.matte && c.matte.layer && c.matte.hide !== false) out.add(c.matte.layer);
+    if (c.tracks && depth < 8) matteSources(c.tracks, out, depth + 1);
+  }
   return out;
 }

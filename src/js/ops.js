@@ -1,5 +1,5 @@
 // Editing operations shared by the library, inspector and timeline.
-import { state, commit, makeClip, placeClip, select, selectedClip, emit, localNow, projectDuration } from './state.js';
+import { state, commit, makeClip, placeClip, select, selectedClip, emit, localNow, projectDuration, selection, findClip } from './state.js';
 import { makeCameraProps } from './cam3d.js';
 import { EFFECT_MAP } from './effects.js';
 import { prop } from './keyframes.js';
@@ -38,16 +38,27 @@ function targetClip(label) {
   return clip;
 }
 
+// The other selected layers (besides the main one) that a library tile should change too, in one undo step.
+function alsoSelected(ok = () => true) {
+  const main = selectedClip();
+  return selection().map((id) => findClip(id)).filter(Boolean).map((f) => f.clip)
+    .filter((c) => c !== main && c.kind !== 'audio' && ok(c));
+}
+const plural = (n) => `${n} layer${n === 1 ? '' : 's'}`;
+
 export function applyEffect(type, overrides) {
   const def = EFFECT_MAP[type];
   if (!def) return null;
   const sel = selectedClip();
   if (def.only && (!sel || sel.kind !== def.only)) { toast(`${def.name} works on ${def.only} layers. Select one first.`, 'warn'); return null; }
   if (sel && sel.kind === 'null' && !def.xform) { toast('A null is invisible: only Move & Transform effects do anything on it (and they move its linked layers). Put other effects on the layers themselves.', 'warn'); return null; }
+  const more = alsoSelected((c) => (!def.only || c.kind === def.only) && (c.kind !== 'null' || def.xform));
   const clip = targetClip(def.name);
   const fx = newEffect(type, overrides);
   clip.effects.push(fx);
+  for (const c of more) c.effects.push(newEffect(type, overrides));
   commit();
+  if (more.length) toast(`Added ${def.name} to ${plural(more.length + 1)}`, 'ok');
   emit('fxadded', { clip, fx });
   return fx;
 }
@@ -55,7 +66,15 @@ export function applyEffect(type, overrides) {
 export function applyFilter(name, intensity = 100) {
   const f = FILTERS.find((x) => x.name === name);
   if (!f) return;
+  const more = alsoSelected((c) => c.kind !== 'null');
   const clip = targetClip(`Filter: ${name}`);
+  const fx = filterOn(clip, f, name, intensity);
+  for (const c of more) filterOn(c, f, name, intensity);
+  commit();
+  if (more.length) toast(`Applied ${name} to ${plural(more.length + 1)}`, 'ok');
+  emit('fxadded', { clip, fx });
+}
+function filterOn(clip, f, name, intensity) {
   const existing = clip.effects.find((fx) => fx.filter);
   const fx = newEffect('color_grade', { ...f.p, intensity });
   fx.filter = name;
@@ -72,15 +91,16 @@ export function applyFilter(name, intensity = 100) {
   const list = f.fx || [];
   clip.effects.splice(at + 1, 0, ...list.filter((x) => !(x[3] && x[3].pre)).map(make));
   clip.effects.splice(at, 0, ...list.filter((x) => x[3] && x[3].pre).map(make));
-  commit();
-  emit('fxadded', { clip, fx });
+  return fx;
 }
 
 export function applyAnim(which, type, dur) {
   const clip = selectedClip();
   if (!clip || clip.kind === 'audio') { toast('Select a visual clip first', 'warn'); return; }
-  clip[which === 'in' ? 'animIn' : 'animOut'] = { type, dur };
+  const more = alsoSelected((c) => c.kind !== 'null' && c.kind !== 'camera');
+  for (const c of [clip, ...more]) c[which === 'in' ? 'animIn' : 'animOut'] = { type, dur };
   commit();
+  if (more.length) toast(`Set the ${which === 'in' ? 'In' : 'Out'} animation on ${plural(more.length + 1)}`, 'ok');
 }
 
 export function addTextClip(preset) {

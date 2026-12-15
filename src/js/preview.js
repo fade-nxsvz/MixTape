@@ -48,6 +48,8 @@ export function initPreview() {
   canvas = document.getElementById('canvas');
   stage = document.getElementById('stage');
   svg = document.getElementById('gizmo');
+  // Enter or Escape ends drawing a pen mask
+  window.addEventListener('keydown', (e) => { if (state.penMask && (e.key === 'Escape' || e.key === 'Enter') && !e.target.closest('input, textarea, select')) { e.preventDefault(); e.stopPropagation(); finishPen(); } }, true);
   const playBtn = document.getElementById('btn-play');
   playBtn.appendChild(icon('play', 20));
   document.getElementById('btn-prev-frame').appendChild(icon('prev', 18));
@@ -172,7 +174,11 @@ function anchorOf(c) {
 }
 
 function visibleAt(c) { const t = state.time - offsetOf(c); return t >= c.start && t < c.start + c.duration; }
-const canGizmo = (c) => c && c.kind !== 'audio' && c.kind !== 'adjustment' && c.kind !== 'camera';
+const canGizmo = (c) => c && c.kind !== 'audio' && c.kind !== 'adjustment' && c.kind !== 'camera' && !(c.kind === 'scene3d' && c.scene && c.scene.camMode === 'timeline');
+
+// Layers a collaborator has selected (collab.js): outlined in their colour.
+let peerSel = [];
+export function setPeerSelection(ids) { peerSel = ids || []; if (svg) drawGizmo(); }
 
 function drawGizmo() {
   svg.innerHTML = '';
@@ -180,6 +186,12 @@ function drawGizmo() {
   const M = mapper();
   const ns = 'http://www.w3.org/2000/svg';
   const mk = (tag, attrs) => { const n = document.createElementNS(ns, tag); Object.entries(attrs).forEach(([k, v]) => n.setAttribute(k, v)); svg.appendChild(n); return n; };
+  for (const id of peerSel) {
+    const o = findClip(id) && findClip(id).clip;
+    if (!canGizmo(o) || !visibleAt(o)) continue;
+    const p = cornersOf(o);
+    if (p) mk('polygon', { points: p.map(M.to).map((q) => q.join(',')).join(' '), class: 'bbox peer' });
+  }
   for (const id of state.multi) {
     const o = findClip(id) && findClip(id).clip;
     if (!canGizmo(o) || !visibleAt(o)) continue;
@@ -272,19 +284,30 @@ function pinDrag(e, c, fx, i, mode, an) {
 
 // Shape-mask outlines on the selected layer; the mask being edited gets move and resize handles.
 function drawMasks(c, M, mk) {
+  const pen = state.penMask ? (c.masks || []).find((m) => m.id === state.penMask) : null;
   const masks = activeMasks(c);
-  if (!masks.length || state.maskEditOff) return;
+  if ((!masks.length && !pen) || state.maskEditOff) return;
   const S = screenOf(c);
   if (!S) return;
   const o = M.to([0, 0]); // layer matrices measure from the canvas centre
   const toScreen = mul([M.k, 0, 0, M.k, o[0], o[1]], S.m); // layer px -> stage px
   const lt = ltOf(c);
-  for (const m of masks) {
+  const boxOf = (sh) => mul(toScreen, mul([Math.cos(sh.rot), Math.sin(sh.rot), -Math.sin(sh.rot), Math.cos(sh.rot), sh.x, sh.y], [1, 0, 0, 1, -sh.w / 2, -sh.h / 2]));
+  // drawing a pen mask: clicks anywhere on the preview add points (drawn under the point handles)
+  if (pen) {
+    const sh = maskShapeAt(pen, lt); const L = boxOf(sh);
+    const hit = mk('rect', { x: 0, y: 0, width: '100%', height: '100%', class: 'pen-catch' });
+    hit.addEventListener('pointerdown', (e) => penClick(e, c, pen, L, sh));
+    hit.addEventListener('dblclick', (e) => { e.preventDefault(); finishPen(); });
+  }
+  const list = pen && !masks.includes(pen) ? [...masks, pen] : masks;
+  for (const m of list) {
     const sh = maskShapeAt(m, lt);
-    const L = mul(toScreen, mul([Math.cos(sh.rot), Math.sin(sh.rot), -Math.sin(sh.rot), Math.cos(sh.rot), sh.x, sh.y], [1, 0, 0, 1, -sh.w / 2, -sh.h / 2]));
-    const active = m.id === state.maskEdit;
-    mk('path', { d: sh.d, transform: `matrix(${L.join(' ')})`, class: `mask-outline ${active ? 'active' : ''}`, 'vector-effect': 'non-scaling-stroke' });
+    const L = boxOf(sh);
+    const active = m.id === state.maskEdit || m === pen;
+    if (sh.d) mk('path', { d: sh.d, transform: `matrix(${L.join(' ')})`, class: `mask-outline ${active ? 'active' : ''}`, 'vector-effect': 'non-scaling-stroke' });
     if (!active) continue;
+    if (m.type === 'path') { drawPathPoints(c, m, L, sh, mk, lt); continue; }
     const ctr = apply(L, [sh.w / 2, sh.h / 2]); const cor = apply(L, [sh.w, sh.h]);
     const hc = mk('circle', { cx: ctr[0], cy: ctr[1], r: 6, class: 'mask-handle' });
     const hs = mk('rect', { x: cor[0] - 5, y: cor[1] - 5, width: 10, height: 10, class: 'mask-handle' });
@@ -292,6 +315,54 @@ function drawMasks(c, M, mk) {
     hs.addEventListener('pointerdown', (e) => maskDrag(e, c, m, toScreen, 'size', sh));
   }
 }
+// ---------- pen masks ----------
+// Points live in 0..1 of the mask's box. With keyframes, a new or removed point changes every key the same way.
+const ptsNow = (m, lt) => (evalProp(m.pts, lt) || []).slice();
+function editAllKeys(m, fn) { m.pts.v = fn(m.pts.v.slice()); for (const k of m.pts.k || []) k.v = fn(k.v.slice()); }
+function svgPoint(e) { const r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+export function finishPen() {
+  if (!state.penMask) return;
+  state.penMask = null;
+  commit();
+}
+function penClick(e, c, m, L, sh) {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const p = svgPoint(e);
+  const cur = ptsNow(m, ltOf(c));
+  // a click on the first point closes the path
+  if (cur.length >= 6) { const f = apply(L, [cur[0] * sh.w, cur[1] * sh.h]); if (Math.hypot(f[0] - p[0], f[1] - p[1]) < 10) { finishPen(); return; } }
+  const q = apply(inv(L), p);
+  const nx = +(q[0] / sh.w).toFixed(4); const ny = +(q[1] / sh.h).toFixed(4);
+  editAllKeys(m, (a) => [...a, nx, ny]);
+  commit();
+}
+function drawPathPoints(c, m, L, sh, mk, lt) {
+  const pts = ptsNow(m, lt);
+  for (let i = 0; i + 1 < pts.length; i += 2) {
+    const s = apply(L, [pts[i] * sh.w, pts[i + 1] * sh.h]);
+    const h = mk('circle', { cx: s[0], cy: s[1], r: i === 0 ? 6 : 5, class: `mask-handle pen-pt ${i === 0 ? 'first' : ''}` });
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    t.textContent = i === 0 && state.penMask ? 'Click to close the path' : 'Drag to move this point. Alt+click removes it.';
+    h.appendChild(t);
+    h.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (i === 0 && state.penMask && pts.length >= 6) { finishPen(); return; }
+      if (e.altKey) { if (pts.length > 6) { editAllKeys(m, (a) => { a.splice(i, 2); return a; }); commit(); } return; }
+      const back = inv(L); let moved = false;
+      const mv = (ev) => {
+        moved = true;
+        const q = apply(back, svgPoint(ev));
+        const now = ptsNow(m, lt); now[i] = +(q[0] / sh.w).toFixed(4); now[i + 1] = +(q[1] / sh.h).toFixed(4);
+        setValue(m.pts, lt, now);
+        requestRender();
+      };
+      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); if (moved) commit(); };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    });
+  }
+}
+
 function maskDrag(e, c, m, toScreen, mode, sh0) {
   e.preventDefault(); e.stopPropagation();
   const lt = ltOf(c);

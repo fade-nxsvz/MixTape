@@ -5,6 +5,7 @@ import { customFonts, pickFontFiles } from './fonts.js';
 import { renderManga } from './manga.js';
 import { EFFECTS, CATEGORIES } from './effects.js';
 import { FILTERS, ANIMS, TEXT_PRESETS } from './presets.js';
+import { CUT_TRANSITIONS, cutPair, addCutTransition } from './cuttrans.js';
 import { SHAPE_LIST, SHAPE_DEFAULTS, shapeD } from './shapes.js';
 import { openPresetExport, importPack, locateMedia } from './packs.js';
 import { listPresets, insertPreset, deletePreset, promptSavePreset, presetGroup, saveCurvePreset, askText, refreshThumb } from './userpresets.js';
@@ -23,7 +24,8 @@ const TABS = [
 // tabs added by plugins (plugins.js): id -> render(root)
 const PLUGIN_RENDER = {};
 // tabs shown only for one kind of project
-const KIND_TABS = { manga: 'manga' };
+const KIND_TABS = {}; // tabs that only show in one kind of project (none now: the manga tools work in any project)
+const OPEN_FOR_KIND = { manga: 'manga' }; // the tab a kind of project opens on
 const ui = { tab: 'media', sub: {}, search: '', filterIntensity: 100, animWhich: 'in', animDur: 0.5 };
 let tabsEl; let subEl; let contentEl;
 
@@ -54,7 +56,7 @@ export function initLibrary() {
   on('load', () => {
     const kind = (state.project && state.project.kind) || '';
     tabsEl.querySelectorAll('.lib-tab').forEach((b) => { const k = KIND_TABS[b.dataset.tab]; if (k) b.hidden = k !== kind; });
-    if (KIND_TABS[kind]) { showTab(KIND_TABS[kind]); return; }
+    if (OPEN_FOR_KIND[kind]) { showTab(OPEN_FOR_KIND[kind]); return; }
     if (KIND_TABS[ui.tab]) { showTab('media', undefined, { keepClosed: true }); return; }
     renderContent();
   });
@@ -314,7 +316,12 @@ function renderElements(root) {
       const c = makeClip('scene3d', { name: '3D scene', start: localNow(), duration: 5, extra: { scene: makeScene() } });
       placeClip(c); select(c.id); commit();
       (await import('./scene3d-editor.js')).openSceneEditor(c.id);
-    }, 'Shapes, 3D text, models and lights in a layer of their own'));
+    }, 'Shapes, 3D text, models and lights in a layer of their own'),
+    tile(el('div', { class: 'tprev el-null' }, icon('box', 30)), '3D model', async () => {
+      const ps = await window.api.openMedia('model');
+      if (ps && ps.length) { const M = await import('./models.js'); for (const p of ps) await M.importModelLayer(p); }
+    }, 'A model file (GLB, glTF, OBJ, FBX, STL or Blender .blend) as a 3D layer that moves with the timeline\'s 3D camera. You can also drop model files on the window.'),
+    tile(el('div', { class: 'tprev el-group' }, icon('layers', 30)), 'Another project', async () => (await import('./projectlayer.js')).openProjectPicker(), 'Bring in another project (a manga panel, a 3D scene, any edit) as a layer at the playhead'));
   root.appendChild(grid);
   root.appendChild(el('div', { class: 'lib-section-title' }, 'With the selected layers'));
   root.appendChild(el('div', { class: 'field-row wrap' },
@@ -445,6 +452,16 @@ function renderTransitions(root) {
   });
   root.appendChild(grid);
   if (!sc) root.appendChild(el('div', { class: 'hint keep', style: { marginTop: '10px' } }, 'Select a clip on the timeline to apply.'));
+  // between two clips: the selected clip and the one touching it on the same track
+  const pair = sc ? cutPair() : null;
+  root.appendChild(el('div', { class: 'sub-title', style: { marginTop: '14px' } }, 'Between clips'));
+  root.appendChild(el('div', { class: 'hint' }, pair ? `Blends ${pair[0].name || 'this clip'} into ${pair[1].name || 'the next'} over the Duration above. The later clip moves to the track above so the two overlap.` : 'Select a clip that touches the next one on its track (end to start) to blend one into the other.'));
+  const cg = el('div', { class: 'tile-grid' });
+  for (const T of CUT_TRANSITIONS) {
+    const prev = animPreview(el('div', { class: 'tprev', style: { background: 'linear-gradient(135deg,#243b55,#141e30)' } }, el('span', { class: 'fx-glyph', style: { fontSize: '15px' } }, T.name.split(' ')[0])), T.in); // content colour
+    cg.appendChild(el('div', { class: `tile ${pair ? '' : 'disabled'}`, title: pair ? `${T.name} between the two clips` : 'Select a clip at a cut first', onclick: () => { if (addCutTransition(T.id, ui.animDur)) renderContent(); } }, prev, el('div', { class: 'tname' }, T.name)));
+  }
+  root.appendChild(cg);
 }
 
 // ---------- Filters ----------

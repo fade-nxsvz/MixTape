@@ -24,6 +24,7 @@ export function initPlayer(cv, stageEl) {
   renderer = new Renderer(canvas);
   new ResizeObserver(() => { layoutCanvas(); requestRender(); }).observe(stage);
   on('project', () => { gc(); requestRender(); });
+  window.addEventListener('mt-media-ready', requestRender);
   on('time', requestRender);
   on('select', requestRender);
   requestAnimationFrame(loop);
@@ -143,6 +144,7 @@ function syncMedia(t, playing) {
   return loading;
 }
 
+let wasLoading = false;
 function loop(now) {
   const dt = Math.min(0.25, (now - last) / 1000);
   last = now;
@@ -155,7 +157,10 @@ function loop(now) {
       needs = true;
     }
     const loading = syncMedia(state.time, state.playing);
-    if (needs || loading) {
+    // render once more on the frame a video finishes loading, so the first frame shows without a scrub
+    const settle = wasLoading && !loading;
+    wasLoading = loading;
+    if (needs || loading || settle) {
       needs = false;
       try {
         const d = previewDims();

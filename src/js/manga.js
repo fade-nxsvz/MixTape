@@ -5,19 +5,38 @@
 // Every motion loops: its keys start and end on the same value at 0 and at the loop length.
 //
 // Clips made here carry c.manga: 'base' (the panel), 'part', 'camera' (the drift null) or 'shade'.
-// The project carries kind: 'manga' and loop (seconds).
-import { state, commit, emit, select, selectedClip, findClip, makeClip, newTrack, newProject, loadProjectData, saveProject, media as mediaById, walkClips } from './state.js';
+// Where the tools work (the scope): in a manga project, the whole project (kind: 'manga', loop in seconds). In any
+// other project, one manga panel: a group with group.manga = { loop } ("Make a manga panel" turns a picture into
+// one, and a manga project added as a layer arrives as one). Each panel has its own parts, fill, camera and loop.
+// Motion keys repeat (prop.cyc = the loop), so a panel stretched on the timeline keeps moving.
+import { state, commit, emit, select, selectedClip, findClip, makeClip, newTrack, newProject, loadProjectData, saveProject, media as mediaById, walkClips, ctxGroups } from './state.js';
 import { el, icon, toast, mediaUrl, basename } from './util.js';
-import { prop, setKey, evalProp, hasKeys, scaleKeys } from './keyframes.js';
+import { prop, setKey, evalProp, hasKeys, scaleKeys, forEachProp } from './keyframes.js';
 import { newEffect } from './ops.js';
-import { setParent, parentCandidates } from './layers.js';
+import { setParent, parentCandidates, groupClips } from './layers.js';
 import { localMatrix, apply } from './xform.js';
 import { DEFAULT_SHAPE } from './presets.js';
 
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 export const isManga = () => !!(state.project && state.project.kind === 'manga');
-export const loopLen = () => (state.project && state.project.loop) || 4;
-const mangaClips = (kind) => { const out = []; walkClips((c) => { if (c.manga && (!kind || c.manga === kind)) out.push(c); }); return out; };
+// The manga panel group the selection is in (or is, or the open group is), in a normal project.
+export function panelGroup() {
+  if (!state.project || isManga()) return null;
+  let f = findClip(state.sel);
+  if (f && f.clip.kind === 'group' && f.clip.manga) return f.clip;
+  while (f && f.owner) { if (f.owner.manga) return f.owner; f = findClip(f.owner.id); }
+  return ctxGroups().reverse().find((g) => g.manga) || null;
+}
+function scope() {
+  if (!state.project) return null;
+  if (isManga()) return { tracks: state.project.tracks, group: null, loop: state.project.loop || 4 };
+  const g = panelGroup();
+  return g ? { tracks: g.tracks, group: g, loop: (g.manga && g.manga.loop) || 4 } : null;
+}
+export const loopLen = () => { const s = scope(); return (s && s.loop) || 4; };
+// How long clips made here last: the loop in a manga project, the whole panel group elsewhere.
+const spanLen = () => { const s = scope(); return s && s.group ? s.group.duration : loopLen(); };
+const mangaClips = (kind) => { const s = scope(); const out = []; if (s) walkClips((c) => { if (c.manga && (!kind || c.manga === kind)) out.push(c); }, s.tracks); return out; };
 const baseClip = () => mangaClips('base')[0] || null;
 
 // ---------- new project ----------
@@ -78,7 +97,7 @@ export async function addPart(file, name) {
   c.fitMode = b.fitMode; c.manga = 'part';
   for (const k of ['x', 'y', 'scale', 'scaleX', 'scaleY', 'rotation']) c.transform[k] = prop(evalProp(b.transform[k], 0));
   if (b.parent) c.parent = b.parent; // ride on the same camera as the panel
-  const tracks = state.project.tracks;
+  const tracks = scope().tracks;
   const t = newTrack('visual');
   tracks.splice(Math.max(0, tracks.findIndex((x) => x.type === 'visual')), 0, t);
   t.clips.push(c);
@@ -246,11 +265,12 @@ const S = () => STRENGTH[ui.strength] || 1;
 // Keys spread evenly over the loop; values are added to the property's value at 0, and the last equals the first.
 function loopKeys(p, offs, e = 'sineInOut') {
   const L = loopLen(); const v0 = Number(evalProp(p, 0)) || 0;
-  p.k = [];
+  p.k = []; delete p.cyc;
   offs.forEach((d, i) => setKey(p, (L * i) / (offs.length - 1), v0 + d, e));
+  p.cyc = L;
 }
 // Effect params with a phase that runs 0 → n over the loop (n whole turns, so the end meets the start).
-function phaseLoop(p, turns) { p.k = []; setKey(p, 0, 0, 'linear'); setKey(p, loopLen(), turns, 'linear'); }
+function phaseLoop(p, turns) { p.k = []; delete p.cyc; setKey(p, 0, 0, 'linear'); setKey(p, loopLen(), turns, 'linear'); p.cyc = loopLen(); }
 const turnsFor = () => Math.max(1, Math.round(loopLen() / 2));
 function addFx(c, type, values, tag, am = false) {
   c.effects = (c.effects || []).filter((fx) => fx.manga !== tag);
@@ -267,8 +287,9 @@ export const MOTIONS = [
   { id: 'blink', name: 'Blink', ic: 'eyeoff', run: (c) => {
     if (c.pivot !== 'bottom') setPivot(c, 'bottom');
     const L = loopLen(); const p = c.transform.scaleY; const v0 = Number(evalProp(p, 0)) || 100;
-    const t1 = Math.max(0.2, L * 0.62); p.k = [];
+    const t1 = Math.max(0.2, L * 0.62); p.k = []; delete p.cyc;
     setKey(p, 0, v0, 'hold'); setKey(p, t1, v0, 'easeIn'); setKey(p, t1 + 0.07, v0 * 0.08, 'easeOut'); setKey(p, Math.min(L - 0.02, t1 + 0.19), v0, 'hold'); setKey(p, L, v0, 'hold');
+    p.cyc = L;
   } },
   { id: 'hair', name: 'Hair flow', ic: 'wave', run: (c) => {
     // waves run down the hair and grow from the roots (the pivot): damping anchored there keeps the roots still
@@ -302,7 +323,8 @@ export function applyMotion(id, c = selectedClip()) {
 // Takes away every motion this tab added: transform keys (the value at 0 stays) and the tagged effects.
 export function clearMotion(c = selectedClip()) {
   if (!c) return;
-  for (const p of Object.values(c.transform)) if (hasKeys(p)) { p.v = p.k[0].v; p.k = []; }
+  // only the keys this tab made (they repeat with the loop); keys you set yourself stay
+  for (const p of Object.values(c.transform)) if (hasKeys(p) && p.cyc) { p.v = p.k[0].v; p.k = []; delete p.cyc; }
   c.effects = (c.effects || []).filter((fx) => !fx.manga);
   delete c.mangaMotions;
   commit();
@@ -324,13 +346,13 @@ function addShade(part) {
 
 // A null over everything that drifts and pushes in slowly; the panel and the parts without a parent ride on it.
 export function cameraDrift() {
+  if (!scope()) return;
   let cam = mangaClips('camera')[0];
-  const L = loopLen();
   if (!cam) {
-    cam = makeClip('null', { name: 'Camera', start: 0, duration: L });
+    cam = makeClip('null', { name: 'Camera', start: 0, duration: spanLen() });
     cam.manga = 'camera';
     const t = newTrack('visual');
-    state.project.tracks.unshift(t);
+    scope().tracks.unshift(t);
     t.clips.push(cam);
     for (const c of [baseClip(), ...mangaClips('part')]) if (c && !c.parent) setParent(c, cam.id);
   }
@@ -345,16 +367,46 @@ export function cameraDrift() {
 
 // Every clip made here lasts the loop; keys stretch with it.
 export function setLoop(sec) {
-  const P = state.project; const old = loopLen();
-  if (!P || !(sec > 0) || Math.abs(sec - old) < 1e-6) return;
-  P.loop = sec;
-  for (const c of mangaClips()) { scaleKeys(c, sec / old); c.duration = sec; c.start = 0; }
+  const s = scope(); const old = loopLen();
+  if (!s || !(sec > 0) || Math.abs(sec - old) < 1e-6) return;
+  if (s.group) s.group.manga.loop = sec; else state.project.loop = sec;
+  for (const c of mangaClips()) {
+    scaleKeys(c, sec / old);
+    forEachProp(c, (p) => { if (p.cyc) p.cyc = sec; });
+    // in a manga project every clip is one loop long; in a panel group they fill the group, which stays where it is
+    if (!s.group) { c.duration = sec; c.start = 0; }
+  }
   commit();
+}
+
+// Turn the selected picture into a manga panel: it goes into a group of its own (the panel's scope).
+export function makePanel() {
+  const c = selectedClip();
+  if (!c || c.kind !== 'image') { toast('Select a picture layer first.', 'warn'); return; }
+  const g = groupClips([c.id]);
+  if (!g) { toast('Select a picture on the timeline you are editing.', 'warn'); return; }
+  g.name = `${c.name} (manga panel)`; g.manga = { loop: 4 };
+  c.manga = 'base';
+  select(g.id); commit();
+  emit('mangaui');
 }
 
 // ---------- the Animate tab ----------
 export function renderManga(root) {
   const sec = (t) => root.appendChild(el('div', { class: 'lib-section-title' }, t));
+  if (!scope()) { // a normal project, outside any manga panel
+    const c = selectedClip();
+    sec('Manga panel');
+    root.appendChild(el('div', { class: 'hint' }, 'Bring a still manga or comic panel to life: cut it into parts, fill behind them and give each a small looping motion. Pick a picture layer on the timeline and make it a panel. It becomes a group of its own, so each panel in your edit has its own parts, camera and loop. Stretch the panel on the timeline and it keeps moving.'));
+    root.appendChild(el('button', { class: 'btn block accent', disabled: !(c && c.kind === 'image'), title: c && c.kind === 'image' ? '' : 'Select a picture layer first', onclick: makePanel }, icon('sparkle', 15), c && c.kind === 'image' ? `Make "${c.name}" a manga panel` : 'Make a manga panel'));
+    root.appendChild(el('div', { class: 'hint' }, 'Already made one in a manga project? Elements › Another project brings it in as a panel.'));
+    return;
+  }
+  const g = scope().group;
+  if (g && state.sel === g.id) { // the panel group itself is selected
+    sec(g.name);
+    root.appendChild(el('div', { class: 'hint' }, 'This is a manga panel. Double-click it on the timeline to open it and pick a part, or use the buttons below on the whole panel.'));
+  }
   sec('Panel');
   root.appendChild(el('button', { class: 'btn block accent', title: 'Cut a part out of the panel. Each part you make becomes its own layer, lined up over the panel.', onclick: cutPart }, icon('mask', 15), 'Cut out a part'));
   root.appendChild(el('div', { class: 'field-row wrap' },

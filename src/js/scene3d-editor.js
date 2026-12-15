@@ -3,7 +3,10 @@
 // It edits clip.scene in place; every change is an ordinary commit, so Ctrl+Z works and the timeline follows.
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { THREE, SceneSync, makeObject, cloneObject, PRIMS, LIGHTS, MATS, MODEL_EXT } from './scene3d.js';
+import { THREE, SceneSync, makeObject, cloneObject, PRIMS, LIGHTS, MATS } from './scene3d.js';
+import { MODEL_EXT, addModelMedia } from './models.js';
+import { activeCamera, cameraAt } from './cam3d.js';
+import { makePlace } from './scene3dhook.js';
 import { state, on, off, commit, findClip, absStart, undo, redo, media as mediaById } from './state.js';
 import { evalProp, setValue, toggleKey, keyIndexAt, hasKeys } from './keyframes.js';
 import { el, icon, toast, fmtTimecode } from './util.js';
@@ -43,7 +46,7 @@ class Editor {
     this.viewSeg = el('div', { class: 'seg' });
     top.append(el('span', { class: 's3d-title' }, icon('orbit', 16), this.clip.name),
       primMenu, add('text', 'Text', () => this.addObj(makeObject('text'))),
-      add('image', 'Picture', () => this.pickMedia('image')), add('box', 'Model', () => this.pickMedia('model'), 'Import a model: GLB, glTF, OBJ, FBX or STL'), lightMenu,
+      add('image', 'Picture', () => this.pickMedia('image')), add('box', 'Model', () => this.pickMedia('model'), 'Import a model: GLB, glTF, OBJ, FBX, STL, or a Blender .blend file (needs Blender installed)'), lightMenu,
       el('span', { class: 's3d-gap' }), this.modeSeg, this.viewSeg,
       el('button', { class: 'btn small', title: 'Move the scene camera to where you are looking from', onclick: () => this.cameraFromView() }, icon('camera', 14), 'Camera here'),
       el('button', { class: 'btn small accent', onclick: () => this.close() }, icon('check', 14), 'Done'));
@@ -99,7 +102,10 @@ class Editor {
     if (!this.dirty && !moved && !state.playing) return;
     this.dirty = false;
     const P = state.project;
-    this.sync.update(this.scene, this.lt, P.width / P.height, this.r);
+    // through the timeline's 3D camera when the layer uses it, so "Camera" view shows what the export shows
+    let cam3 = null;
+    if (this.scene.camMode === 'timeline') { const f = findClip(this.id); if (f) { const tc = f.clip.start + this.lt; cam3 = cameraAt(activeCamera(f.tracks, tc), tc, P); } }
+    this.sync.update(this.scene, this.lt, P.width / P.height, this.r, { cam3, H: P.height });
     if (this.helpers.parent !== this.sync.scene) this.sync.scene.add(this.helpers);
     const through = this.view === 'camera';
     this.helpers.visible = !through; this.sync.camera.updateMatrixWorld(); this.camHelper.update();
@@ -174,6 +180,7 @@ class Editor {
       E.append(this.colorRow('Background', S.bg === 'transparent' ? '#000000' : S.bg, (v) => { S.bg = v; }, S.bg === 'transparent' ? 'Transparent' : null, () => { S.bg = 'transparent'; }));
       E.append(this.selRow('Reflections', S.env, [['studio', 'Studio'], ['none', 'None']], (v) => { S.env = v; }));
       E.append(this.checkRow('Shadows', S.shadows !== false, (v) => { S.shadows = v; }));
+      E.append(this.selRow('Camera', S.camMode || 'own', [['own', "The scene's own"], ['timeline', "Timeline's 3D camera"], ['file', 'From the model file']], (v) => { S.camMode = v; if (v === 'timeline' && !S.place) S.place = makePlace(state.project); }));
       if (!this.sel) E.append(el('div', { class: 'muted small s3d-tip' }, 'Click an object to edit it. W / E / R: move, rotate, scale · F or double-click: focus · Del: delete · Ctrl+D: duplicate'));
       return;
     }
@@ -207,7 +214,15 @@ class Editor {
     } else if (o.type === 'image') {
       sec('Picture'); E.append(this.plainNum('Width', G, 'w', 0.02, 0.05, 100));
     } else if (o.type === 'model') {
-      sec('Model'); E.append(this.plainNum('Size', G, 'size', 0.02, 0.05, 100), this.checkRow('Play its animation', G.anim, (v) => { G.anim = v; }), this.checkRow('Keep its own materials', G.own, (v) => { G.own = v; }));
+      sec('Model');
+      E.append(this.checkRow('Size and place from the file', G.fit === false, (v) => { G.fit = !v; }));
+      if (G.fit !== false) E.append(this.plainNum('Size', G, 'size', 0.02, 0.05, 100));
+      const nd = this.sync.nodes.get(o.id); const anims = (nd && nd.anims) || [];
+      E.append(this.checkRow('Play its animation', G.anim, (v) => { G.anim = v; }));
+      if (anims.length > 1) E.append(this.selRow('Animation', String(G.clip | 0), anims.map((a, i) => [String(i), a]), (v) => { G.clip = Number(v); }));
+      E.append(this.checkRow('Keep its own materials', G.own, (v) => { G.own = v; }));
+      const m = mediaById(G.mediaId);
+      if (m && m.source) E.append(el('div', { class: 'muted small s3d-tip' }, `From ${m.source.split(/[\\/]/).pop()} (Blender). Save it in Blender and reopen the project to update.`));
     }
     if (o.type === 'light') {
       sec('Light');
@@ -314,7 +329,8 @@ class Editor {
     if (kind === 'image') { const { importPaths } = await import('./media.js'); [m] = await importPaths([p]); }
     else m = await addModelMedia(p);
     if (!m) return;
-    this.addObj(makeObject(kind, { name: m.name.replace(/\.[^.]+$/, ''), geo: kind === 'image' ? { mediaId: m.id, w: 2 } : { mediaId: m.id, size: 2, anim: true, own: true } }));
+    const keep = kind === 'model' && /\.(glb|gltf|blend)$/i.test(m.source || m.path);
+    this.addObj(makeObject(kind, { name: m.name.replace(/\.[^.]+$/, ''), geo: kind === 'image' ? { mediaId: m.id, w: 2 } : { mediaId: m.id, size: 2, anim: true, own: true, fit: !keep, clip: 0 } }));
   }
   pick(e) {
     const r = this.cv.getBoundingClientRect();
@@ -366,14 +382,5 @@ class Editor {
   }
 }
 
-// Models aren't media MixTape can play: they are listed in the project as type 'model' so the file is tracked.
-async function addModelMedia(path) {
-  const P = state.project;
-  let m = P.media.find((x) => x.path === path);
-  if (m) return m;
-  m = { id: `med_${Math.random().toString(36).slice(2, 10)}`, path, name: path.split(/[\\/]/).pop(), type: 'model', duration: 0, width: 0, height: 0, hasAudio: false };
-  P.media.push(m);
-  return m;
-}
 void mediaById;
 
