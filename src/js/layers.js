@@ -56,7 +56,8 @@ export function makeNull(start) {
   return makeClip('null', { name: 'Null', start: start ?? Math.max(0, state.time - ctxOffset()), duration: 5 });
 }
 export function makeGroup(start, duration = 5, tracks) {
-  return makeClip('group', { name: 'Group', start: start ?? Math.max(0, state.time - ctxOffset()), duration, extra: { tracks: tracks || [newTrack('visual', true)] } });
+  let n = 1; walkClips((c) => { if (c.kind === 'group') n++; });
+  return makeClip('group', { name: `Group ${n}`, start: start ?? Math.max(0, state.time - ctxOffset()), duration, extra: { tracks: tracks || [newTrack('visual', true)] } });
 }
 
 // ---------- group / ungroup ----------

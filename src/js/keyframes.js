@@ -299,6 +299,26 @@ export function scaleKeys(clip, ratio, orig = keySnapshot(clip)) {
   for (const [p, ts] of orig) p.k.forEach((k, i) => { k.t = ts[i] * ratio; });
 }
 
+// A group's speed: its layers are re-timed to match, so preview, export and audio need no special case.
+export function retimeContents(g, ratio) {
+  if (g.manga && g.manga.loop) g.manga.loop *= ratio;
+  for (const t of g.tracks || []) for (const c of t.clips) {
+    c.start *= ratio; c.duration *= ratio; c.speed = (c.speed || 1) / ratio;
+    scaleKeys(c, ratio);
+    if (c.fadeIn) c.fadeIn *= ratio;
+    if (c.fadeOut) c.fadeOut *= ratio;
+    for (const a of [c.animIn, c.animOut]) if (a && a.dur) a.dur *= ratio;
+    if (c.kind === 'group') retimeContents(c, ratio);
+  }
+}
+
+// How far the layers after a re-timed group move: along with its end when they butt against it, otherwise only
+// as far as needed to stay clear of it. later = their original start times.
+export function followShift(later, oldEnd, newEnd) {
+  const first = Math.min(...later);
+  return first - oldEnd < 1e-6 ? newEnd - oldEnd : Math.max(0, newEnd - first);
+}
+
 // Points [t, value] that trace a property between local times a and b as straight pieces (eased pieces are cut
 // into short steps, held ones into a step). t is measured from a. Used to build the export's audio automation.
 export function tracePoints(p, a, b, steps = 16) {

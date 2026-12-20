@@ -35,6 +35,7 @@ function openEditor() {
 }
 
 async function goHome() {
+  if (state.draft) { toast('Save or cancel the transition first.', 'warn'); return; }
   pause();
   await updateThumb();
   await saveProject();
@@ -108,6 +109,7 @@ function buildMenu() {
 }
 
 async function saveAs() {
+  if (state.draft) { toast('Save or cancel the transition first.', 'warn'); return; }
   const p = await window.api.saveAsDialog(state.project.name);
   if (!p) return;
   state.filePath = p;

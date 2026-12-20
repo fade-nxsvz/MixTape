@@ -1,4 +1,4 @@
-// Editor layout: icon rail | (drawer + preview) over the timeline | full-height inspector.
+// Editor layout: either a side rail and full-height inspector or top rail and full-width timeline.
 // Panel sizes and the drawer's open state are kept between sessions. When the window is too narrow, the drawer
 // gives way first; the inspector never gets narrower than 260 px.
 import { clamp } from './util.js';
@@ -10,23 +10,32 @@ const DEF = { drawerW: 240, inspW: 320, tlH: 300, drawerOpen: true, railTab: 'me
 export const layoutState = (() => { try { return { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return { ...DEF }; } })();
 function save() { localStorage.setItem(KEY, JSON.stringify(layoutState)); }
 
-const RESIZERS = 8; const MIN_PREVIEW = 360; const MIN_INSP = 260;
+const RESIZERS = 8; const MIN_PREVIEW = 360; const MIN_INSP = 260; const MIN_DRAWER = 180;
 
 export function applyLayout() {
   const root = document.documentElement;
   const drawer = document.getElementById('drawer');
   if (!drawer) return;
   const W = window.innerWidth; const H = window.innerHeight;
-  const RAIL = parseFloat(getComputedStyle(root).getPropertyValue('--rail-w')) || 44; // the look can widen the rail
+  const style = getComputedStyle(root);
+  const rail = parseFloat(style.getPropertyValue('--rail-w')); // zero for a horizontal rail
+  const gutters = parseFloat(style.getPropertyValue('--panel-gutters')) || 0;
+  const available = W - rail - gutters - RESIZERS - MIN_PREVIEW;
   let insp = clamp(layoutState.inspW, MIN_INSP, 600);
-  let drawerW = clamp(layoutState.drawerW, 180, 520);
-  let open = layoutState.drawerOpen;
-  if (open && RAIL + drawerW + MIN_PREVIEW + insp + RESIZERS > W) drawerW = Math.max(180, W - RAIL - MIN_PREVIEW - insp - RESIZERS);
-  if (open && RAIL + drawerW + MIN_PREVIEW + insp + RESIZERS > W) open = false; // still too narrow: the drawer gives way
-  if (RAIL + (open ? drawerW : 0) + MIN_PREVIEW + insp + RESIZERS > W) insp = Math.max(MIN_INSP, W - RAIL - (open ? drawerW : 0) - MIN_PREVIEW - RESIZERS);
+  // In a workspace, let the inspector contract before hiding the requested drawer.
+  // These size limits only affect the current window, never the saved panel sizes.
+  if (style.getPropertyValue('--fit-drawer') && layoutState.drawerOpen && available >= MIN_INSP + MIN_DRAWER) {
+    insp = Math.min(insp, available - MIN_DRAWER);
+  }
+  const open = layoutState.drawerOpen && available >= insp + MIN_DRAWER;
+  const drawerW = clamp(layoutState.drawerW, MIN_DRAWER, open ? Math.min(520, available - insp) : 520);
+  if (!open) insp = Math.max(MIN_INSP, Math.min(insp, available));
   root.style.setProperty('--drawer-w', `${drawerW}px`);
   root.style.setProperty('--insp-w', `${insp}px`);
-  root.style.setProperty('--tl-h', `${clamp(layoutState.tlH, 140, Math.max(140, H - 32 - 220))}px`);
+  const top = parseFloat(style.getPropertyValue('--top-h')) || 32;
+  const railH = parseFloat(style.getPropertyValue('--rail-h')) || 0;
+  const minUpper = parseFloat(style.getPropertyValue('--min-upper')) || 220;
+  root.style.setProperty('--tl-h', `${clamp(layoutState.tlH, 140, Math.max(140, H - top - railH - minUpper))}px`);
   drawer.classList.toggle('hidden', !open);
   document.getElementById('drawer-resizer').classList.toggle('hidden', !open);
   document.body.classList.toggle('drawer-closed', !open);
@@ -42,17 +51,21 @@ function dragResizer(id, axis, onMove) {
   r.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    const look = document.documentElement.dataset.look;
+    const reversed = axis === 'x' ? look === 'mirror' : look === 'rewind';
     const p0 = axis === 'x' ? e.clientX : e.clientY;
-    const start = { ...layoutState };
+    // Anchor drags to the visible divider, even when the preferred size was clamped.
+    const root = document.documentElement.style;
+    const start = { drawerW: parseFloat(root.getPropertyValue('--drawer-w')), inspW: parseFloat(root.getPropertyValue('--insp-w')), tlH: parseFloat(root.getPropertyValue('--tl-h')) };
     r.classList.add('drag');
-    const mv = (ev) => { onMove((axis === 'x' ? ev.clientX : ev.clientY) - p0, start); applyLayout(); };
+    const mv = (ev) => { onMove(((axis === 'x' ? ev.clientX : ev.clientY) - p0) * (reversed ? -1 : 1), start); applyLayout(); };
     const up = () => { r.classList.remove('drag'); window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); save(); };
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
   });
 }
 
 export function initLayout() {
-  dragResizer('drawer-resizer', 'x', (d, s) => { layoutState.drawerW = clamp(s.drawerW + d, 180, 520); });
+  dragResizer('drawer-resizer', 'x', (d, s) => { layoutState.drawerW = clamp(s.drawerW + d, MIN_DRAWER, 520); });
   dragResizer('insp-resizer', 'x', (d, s) => { layoutState.inspW = clamp(s.inspW - d, MIN_INSP, 600); });
   dragResizer('row-resizer', 'y', (d, s) => { layoutState.tlH = clamp(s.tlH - d, 140, window.innerHeight - 252); });
   window.addEventListener('resize', applyLayout);

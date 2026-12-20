@@ -1,6 +1,5 @@
-// Interface theme: dark (near-black) or light, or follow Windows, plus a look and an interface size. Every interface colour is a CSS token in the
-// THEME block of styles.css; canvas drawing code reads the same tokens through tok(). Changing the theme emits 'theme'
-// so canvas drawers can repaint.
+// Project canvases and DOM controls share the theme tokens in styles.css, workspaces.css and appearance.css.
+// Changing appearance clears cached colors before canvas drawers repaint.
 import { emit } from './state.js';
 
 const KEY = 'mixtape.theme';
@@ -13,24 +12,58 @@ export function effectiveTheme() {
   const p = themePref();
   return p === 'system' ? (mq.matches ? 'dark' : 'light') : p;
 }
-// Looks: the same layout dressed differently (type, corners, accent colour and a few home-screen and rail changes).
-// The last three borrow the colours and feel of other editors, so people used to them feel at home.
-// Each works with both dark and light. Their colours are in the THEME block of styles.css, the rest just below it.
-export const LOOKS = [
-  { id: 'studio', name: 'MixTape-Studio', note: 'The default. Monospace type, teal, square corners, tapes in a list.' },
-  { id: 'soft', name: 'MixTape-Soft', note: 'Rounded corners and Segoe UI in violet. Tapes show as picture cards and the side rail has labels.' },
-  { id: 'cassette', name: 'MixTape-Cassette', note: 'Warm amber on brown-greys. Bigger tape labels, and the new-tape column moves to the right.' },
-  { id: 'compact', name: 'MixTape-Compact', note: 'Blue, with tighter spacing and smaller rows, so more fits on a small screen.' },
-  { id: 'ink', name: 'MixTape-Ink', note: 'Black and white with no accent colour. Thin dividers in place of boxes.' },
-  { id: 'neon', name: 'MixTape-Neon', note: 'Hot pink on blue-blacks, with a soft glow on whatever is selected.' },
-  // Looks for people coming from other editors: their colours and feel, on MixTape's own layout.
-  { id: 'capcut', name: 'CapCut PC', note: 'Like CapCut on PC: near-black with rounded panel cards, cyan highlights, a labelled side rail and picture cards for tapes.' },
-  { id: 'aftereffects', name: 'After Effects', note: 'Like Adobe After Effects: neutral greys, blue selection and playhead, panels set apart by dark seams, and layer bars in muted label colours.' },
-  { id: 'resolve', name: 'DaVinci Resolve', note: 'Like DaVinci Resolve: blue-tinted greys, orange highlights, a red playhead, blue video clips and green audio.' },
-];
-const LOOK_KEY = 'mixtape.look';
-export const lookPref = () => (LOOKS.some((l) => l.id === localStorage.getItem(LOOK_KEY)) ? localStorage.getItem(LOOK_KEY) : 'studio');
-export function setLookPref(v) { localStorage.setItem(LOOK_KEY, LOOKS.some((l) => l.id === v) ? v : 'studio'); apply(); }
+// The old look is a read-only fallback. Each new choice overrides only its own axis.
+export const APPEARANCE = {
+  look: { label: 'Layout', items: {
+    rewind: 'Rewind', mirror: 'Mirror', vault: 'Vault', splice: 'Splice', folio: 'Folio',
+    studio: 'Studio', compact: 'Compact', cassette: 'Cassette', ink: 'Ink', soft: 'Soft',
+    cobalt: 'Graphite', capcut: 'CapCut PC', aftereffects: 'After Effects', resolve: 'DaVinci Resolve',
+  } },
+  palette: { label: 'UI color', items: {
+    zinc: 'Zinc', fjord: 'Fjord', clay: 'Clay', onyx: 'Black / white', cobalt: 'Graphite', aftereffects: 'Grey', studio: 'Carbon', splice: 'Steel',
+    folio: 'Paper', cassette: 'Sepia', ink: 'Ink', neon: 'Midnight', soft: 'Mist', capcut: 'Slate', resolve: 'Blue grey',
+  } },
+  highlight: { label: 'Highlights', items: {
+    studio: 'Teal', splice: 'Lime', folio: 'Coral', cobalt: 'Cobalt', ember: 'Ember', sage: 'Sage',
+    cassette: 'Amber', soft: 'Violet', neon: 'Rose', ink: 'Monochrome', capcut: 'Cyan', resolve: 'Tangerine',
+    frost: 'Ice', brass: 'Brass', cherry: 'Cherry',
+  } },
+  typeface: { label: 'Text font', items: {
+    segoe: 'Segoe UI', mono: 'Cascadia Mono', bahnschrift: 'Bahnschrift', calibri: 'Calibri', georgia: 'Georgia', tahoma: 'Tahoma',
+  } },
+};
+
+const legacy = localStorage.getItem('mixtape.look');
+const old = ['studio', 'soft', 'cassette', 'compact', 'ink', 'neon', 'cobalt', 'ember', 'sage', 'onyx',
+  'capcut', 'aftereffects', 'resolve', 'splice', 'folio'].includes(legacy) ? legacy : 'studio';
+const defaults = {
+  look: ({ ember: 'cobalt', sage: 'cobalt', onyx: 'cobalt', neon: 'studio' })[old] || old,
+  palette: ({ ember: 'cobalt', sage: 'cobalt', compact: 'studio' })[old] || old,
+  highlight: ({ compact: 'cobalt', aftereffects: 'cobalt', onyx: 'ink' })[old] || old,
+  typeface: ['studio', 'compact', 'ink', 'cassette', 'neon'].includes(old) ? 'mono' : 'segoe',
+};
+
+export function appearancePref(axis) {
+  const value = localStorage.getItem('mixtape.ui.' + axis);
+  const items = APPEARANCE[axis].items;
+  return Object.hasOwn(items, value) ? value : defaults[axis];
+}
+export function setAppearance(axis, value) {
+  if (!Object.hasOwn(APPEARANCE, axis) || !Object.hasOwn(APPEARANCE[axis].items, value)) return;
+  localStorage.setItem('mixtape.ui.' + axis, value);
+  apply();
+}
+export const lookPref = () => appearancePref('look');
+export const setLookPref = value => setAppearance('look', value);
+
+export function glowPref() {
+  const value = localStorage.getItem('mixtape.ui.glow');
+  return value === null ? old === 'neon' : value === '1';
+}
+export function setGlow(enabled) {
+  localStorage.setItem('mixtape.ui.glow', enabled ? '1' : '0');
+  document.documentElement.toggleAttribute('data-glow', enabled);
+}
 
 // Interface size: zooms the whole window (text, panels, icons), like Ctrl+plus in a browser.
 export const SIZES = [[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%']];
@@ -41,7 +74,8 @@ export function setSizePref(v) { localStorage.setItem(SIZE_KEY, String(v)); if (
 function apply() {
   const t = effectiveTheme();
   document.documentElement.dataset.theme = t;
-  document.documentElement.dataset.look = lookPref();
+  for (const axis of Object.keys(APPEARANCE)) document.documentElement.dataset[axis] = appearancePref(axis);
+  document.documentElement.toggleAttribute('data-glow', glowPref());
   cache.clear();
   if (window.api && window.api.setThemeBg) window.api.setThemeBg(t);
   emit('theme', t);

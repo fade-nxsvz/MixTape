@@ -17,6 +17,8 @@ const lastAspect = () => localStorage.getItem('mixtape.lastAspect') || '9:16';
 
 export function initHome(openEditor) {
   onOpen = openEditor;
+  document.querySelector('.home-search-wrap').prepend(icon('search', 16));
+  document.getElementById('tape-drop').prepend(icon('plus', 16));
   const open = document.getElementById('home-open');
   open.append(icon('folder', 14), el('span', {}, 'Open…'));
   open.onclick = openDialog;
@@ -61,21 +63,21 @@ export function initHome(openEditor) {
     el('span', { class: 'tool-ic' }, icon(ic, 16)), el('span', {}, el('div', { class: 'tool-title' }, title), el('div', { class: 'muted small' }, text)));
   const aiTool = (kind) => async () => { const { openToolDialog } = await import('./aitools.js'); openToolDialog(kind); };
   tools.append(
-    tool('wave', 'Interpolate', 'Higher frame rate or smooth slow motion', aiTool('interpolate')),
-    tool('sparkle', 'Enhance', 'Denoise, sharpen, upscale up to 4x', aiTool('enhance')),
+    tool('wave', 'Interpolate', 'Raise the frame rate or smooth slow motion', aiTool('interpolate')),
+    tool('adjust', 'Enhance', 'Denoise, sharpen or upscale up to 4×', aiTool('enhance')),
     tool('mask', 'Remove background', 'Cut the subject out of a picture', async () => {
       const p = await window.api.bgPickImage();
       if (!p) return;
       const { openCutout } = await import('./cutout.js');
       openCutout({ path: p, name: p.split(/[\\/]/).pop(), saveLabel: 'Save PNG', onSaved: (f) => window.api.reveal(f), onPart: (f) => window.api.reveal(f) });
     }),
-    tool('manga', 'Animate a manga panel', 'Bring a still picture to life: parts, loops, camera', async () => {
+    tool('manga', 'Animate a manga panel', 'Move layers, loop motion and pan the camera', async () => {
       const p = await window.api.bgPickImage();
       if (!p) return;
       const { newMangaProject } = await import('./manga.js');
       if (await newMangaProject(p)) onOpen();
     }),
-    tool('orbit', '3D scene', 'Models, text and lights you can turn and animate', async () => {
+    tool('orbit', '3D scene', 'Animate models, text and lights', async () => {
       const { newScene3d } = await import('./scene3d.js');
       const id = await newScene3d();
       if (!id) return;
@@ -184,9 +186,9 @@ const shapeOf = (w, h) => { if (!w || !h) return ''; const a = aspectOf(w, h); r
 
 const rows = () => [...document.querySelectorAll('#project-grid .tape')];
 const shown = () => rows().filter((r) => r.style.display !== 'none');
-function select(r) {
+function select(r, scroll = true) {
   rows().forEach((x) => x.classList.toggle('sel', x === r));
-  if (r) r.scrollIntoView({ block: 'nearest' });
+  if (r && scroll) r.scrollIntoView({ block: 'nearest' });
 }
 function filter(q) {
   const s = q.trim().toLowerCase();
@@ -195,6 +197,7 @@ function filter(q) {
   const cur = document.querySelector('#project-grid .tape.sel');
   if (!cur || cur.style.display === 'none') select(s ? shown()[0] : null);
   const total = rows().length;
+  document.querySelector('.shelf-miss').classList.toggle('hidden', !total || n > 0);
   document.getElementById('shelf-count').textContent = s ? `${n} of ${total}` : `${total} tape${total === 1 ? '' : 's'}`;
 }
 
@@ -243,20 +246,25 @@ export async function showHome() {
   const list = await window.api.listProjects();
   if (!list.length) {
     grid.appendChild(el('div', { class: 'shelf-empty' }, el('div', { class: 'se-reels' }, el('span'), el('span')),
-      el('div', {}, 'The shelf is empty.'), el('div', { class: 'muted small' }, 'Drop a clip on the left, or press Ctrl+N for a blank tape.')));
+      document.getElementById('blank-tape').content.cloneNode(true),
+      el('div', {}, 'No tapes yet'), el('div', { class: 'muted small' }, 'Drop a clip anywhere or press ', el('kbd', {}, 'Ctrl+N'), ' for a blank tape')));
   }
-  list.forEach((p) => {
+  list.forEach((p, index) => {
     const btn = (ic, title, run) => { const b = el('button', { class: 'icon-btn', title }, icon(ic, 14)); b.onclick = (e) => { e.stopPropagation(); run(); }; return b; };
     const r = el('div', { class: 'tape', tabindex: '-1', 'data-name': p.name, 'data-path': p.path, onclick: () => { select(r); openPath(p.path); } },
-      el('span', { class: 'tape-stripe' }),
-      el('span', { class: 'tape-thumb', style: p.thumb ? { backgroundImage: `url(${p.thumb})` } : {} }),
-      el('span', { class: 'tape-name' }, p.name),
-      el('span', { class: 'tape-meta mono' }, [fmtShort(p.duration || 0), shapeOf(p.width, p.height), ago(p.mtime)].filter(Boolean).join(' · ')),
+      el('span', { class: 'tape-stripe', 'data-frame': String(index + 1).padStart(2, '0') }),
+      el('span', { class: 'tape-thumb', style: p.thumb ? { backgroundImage: `url(${p.thumb})` } : {} }, p.thumb ? null : icon('tape', 16)),
+      el('span', { class: 'tape-name', title: p.name }, p.name),
+      el('span', { class: 'tape-meta mono' },
+        el('span', { title: 'Duration' }, fmtShort(p.duration || 0)),
+        el('span', { title: 'Aspect ratio' }, shapeOf(p.width, p.height)),
+        el('span', { title: 'Last edited' }, ago(p.mtime))),
       el('span', { class: 'tape-acts' },
         btn('play', 'Open', () => openPath(p.path)),
         btn('folder', 'Show in folder', () => window.api.reveal(p.path)),
         btn('trash', 'Move to Recycle Bin', async () => { if (confirm(`Move "${p.name}" to the Recycle Bin?`)) { await window.api.trashProject(p.path); showHome(); } })));
-    r.onmouseenter = () => select(r);
+    // Hovering a partially visible thumbnail should not scroll the entire shelf.
+    r.onmouseenter = () => select(r, false);
     grid.appendChild(r);
   });
   const search = document.getElementById('home-search');

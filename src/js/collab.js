@@ -451,6 +451,7 @@ const say = (node, text, kind = '') => { node.textContent = text; node.className
 
 // Opens what fits: details of the session, or the invite / join choice.
 export function openCollab(mode) {
+  if (state.draft) { toast('Save or cancel the transition first.', 'warn'); return; }
   if (inSession()) { openSessionPanel(); return; }
   if (S && !S.open) end(null);
   if (mode === 'join' || !state.project) { openJoin(); return; }

@@ -190,6 +190,8 @@ export async function saveCurvePreset(name, curve) {
 // Which Library › Presets tab a preset belongs in.
 export function presetGroup(p) {
   if (p.type === 'graph') return 'Graphs';
+  if (p.type === 'look') return 'Looks'; // listed in the CC, Aura and Shakes tabs
+  if (p.type === 'transition') return 'Transitions'; // listed in the Transitions tab, not under Presets
   if (p.pack && (p.kinds || []).length && p.kinds.every((k) => k === 'audio')) return 'Audio';
   return 'Layers';
 }
@@ -203,6 +205,12 @@ export function insertPreset(preset, start = localNow(), trackId) {
 export async function insertPresetById(id, start, trackId) {
   const p = (await listPresets()).find((x) => x.id === id);
   return insertPreset(p, start, trackId);
+}
+// Write a preset as it is (transitions use this) and refresh the lists.
+export async function savePreset(preset) {
+  await window.api.savePreset(preset);
+  cache = null;
+  emit('presets');
 }
 export async function deletePreset(id) {
   await window.api.deletePreset(id);

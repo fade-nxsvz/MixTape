@@ -3,7 +3,7 @@ import { state, on, emit, commit, select, findClip, media, fits, addTrack, proje
 import { openClipMenu } from './clipmenu.js';
 import { toggleGraph } from './grapheditor.js';
 import { el, icon, clamp, debounce } from './util.js';
-import { keyTimes, forEachProp, shiftKeys, keySnapshot, scaleKeys, remapped } from './keyframes.js';
+import { keyTimes, forEachProp, shiftKeys, keySnapshot, scaleKeys, remapped, retimeContents, followShift } from './keyframes.js';
 import { volumeAt } from './audiofx.js';
 import { seek, pause, requestRender } from './player.js';
 import { getPeaks, loadPeaks, addMediaClip, importPaths } from './media.js';
@@ -789,7 +789,7 @@ function onClipDown(e, c, mode) {
   e.stopPropagation();
   if (e.ctrlKey || e.shiftKey) { select(c.id, true); return; }
   // With this layer's Speed tab open, dragging an end changes the speed to fit instead of trimming
-  const retime = mode !== 'move' && state.inspTab === 'speed' && state.sel === c.id && c.kind !== 'group' && c.kind !== 'camera';
+  const retime = mode !== 'move' && state.inspTab === 'speed' && state.sel === c.id && c.kind !== 'camera';
   if (!state.multi.includes(c.id) || state.sel !== c.id) select(c.id);
   const f = findClip(c.id);
   const O = ctxOffset();
@@ -800,8 +800,16 @@ function onClipDown(e, c, mode) {
   const orig = { start: c.start, duration: c.duration, in: c.in, speed: c.speed || 1 };
   const span = orig.duration * orig.speed; // source seconds the layer plays; a retime keeps it
   const keys0 = retime ? keySnapshot(c) : null;
+  // dragging a group's right end also moves what follows it on the track
+  const after = retime && mode === 'r' && c.kind === 'group' ? f.track.clips.filter((x) => x !== c && x.start >= c.start + c.duration - 1e-6).map((x) => [x, x.start]) : [];
   const setDur = (nd) => {
     nd = clamp(nd, Math.max(1 / state.project.fps, span / 10), span / 0.1);
+    if (c.kind === 'group') retimeContents(c, nd / c.duration);
+    const by = after.length ? followShift(after.map(([, s0]) => s0), orig.start + orig.duration, orig.start + nd) : 0;
+    for (const [x, s0] of after) {
+      x.start = s0 + by;
+      const n = scrollEl.querySelector(`.clip[data-clip="${x.id}"]`); if (n) n.style.left = `${tx(O + x.start)}px`;
+    }
     c.duration = nd; c.speed = span / nd;
     scaleKeys(c, nd / orig.duration, keys0);
     let tag = node.querySelector('.speedtag');

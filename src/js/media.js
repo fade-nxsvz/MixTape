@@ -1,5 +1,5 @@
 // Media library: import, probing, proxies for codecs the preview can't decode, thumbnails, waveforms.
-import { state, commit, emit, makeClip, placeClip, select, media as mediaById, localNow, ctxTracks } from './state.js';
+import { state, commit, emit, makeClip, placeClip, select, findClip, media as mediaById, localNow, ctxTracks } from './state.js';
 import { uid, basename, kindOfPath, mediaUrl, toast } from './util.js';
 import { beatMarks } from './beats.js';
 import * as SRC from './sources.js';
@@ -205,6 +205,15 @@ export function pictureLength(start) {
     if (next) { const fps = state.project.fps || 30; return Math.max(minLen, Math.round(next.t * fps) / fps - start); }
   }
   return 5;
+}
+
+// Takes an item out of the project, with the layers that show it. The file on disk is left alone.
+export function removeMedia(id) {
+  const strip = (tracks) => { for (const t of tracks) { t.clips = t.clips.filter((c) => c.mediaId !== id); for (const c of t.clips) if (c.tracks) strip(c.tracks); } };
+  strip(state.project.tracks);
+  state.project.media = state.project.media.filter((m) => m.id !== id);
+  if (state.sel && !findClip(state.sel)) select(null);
+  commit();
 }
 
 export function addMediaClip(m, start = localNow(), trackId) {

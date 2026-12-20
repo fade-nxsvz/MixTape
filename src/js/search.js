@@ -1,10 +1,12 @@
 // Global search (the rail's magnifier, or /): one box for effects, transitions, filters, presets and media.
 // Enter applies the highlighted result to the selected layer (media and presets go in at the playhead).
+import { applyLook } from './looks.js';
 import { state } from './state.js';
 import { el, icon } from './util.js';
 import { EFFECTS } from './effects.js';
-import { FILTERS, ANIMS } from './presets.js';
-import { applyEffect, applyFilter, applyAnim } from './ops.js';
+import { FILTERS } from './presets.js';
+import { applyEffect, applyFilter } from './ops.js';
+import { openPicker, KINDS } from './transui.js';
 import { addMediaClip } from './media.js';
 import { listPresets, insertPreset } from './userpresets.js';
 
@@ -14,13 +16,10 @@ const KIND_LABEL = { effect: 'Effect', transition: 'Transition', filter: 'Filter
 function candidates() {
   const out = [];
   for (const e of EFFECTS) out.push({ kind: 'effect', id: e.id, label: e.name, sub: e.cat || '', apply: () => applyEffect(e.id) });
-  for (const [id, label] of Object.entries(ANIMS)) {
-    if (id === 'none') continue;
-    out.push({ kind: 'transition', id: `in:${id}`, label: `${label} in`, sub: 'Intro', apply: () => applyAnim('in', id, 0.5) });
-    out.push({ kind: 'transition', id: `out:${id}`, label: `${label} out`, sub: 'Outro', apply: () => applyAnim('out', id, 0.5) });
-  }
+  for (const p of presetCache.filter((x) => x.type === 'transition')) out.push({ kind: 'transition', id: p.id, label: p.name, sub: KINDS[p.kind] || '', apply: () => openPicker(p) });
   for (const f of FILTERS) out.push({ kind: 'filter', id: f.name, label: f.name, sub: 'Filter', apply: () => applyFilter(f.name, 100) });
-  for (const p of presetCache) out.push({ kind: 'preset', id: p.id, label: p.name || 'Preset', sub: 'Preset', apply: () => insertPreset(p) });
+  for (const p of presetCache.filter((x) => x.type === 'look')) out.push({ kind: 'preset', id: p.id, label: p.name, sub: { cc: 'CC', aura: 'Aura', shake: 'Shake' }[p.kind], apply: () => applyLook(p) });
+  for (const p of presetCache.filter((x) => x.type !== 'transition' && x.type !== 'look')) out.push({ kind: 'preset', id: p.id, label: p.name || 'Preset', sub: 'Preset', apply: () => insertPreset(p) });
   if (state.project) for (const m of state.project.media) out.push({ kind: 'media', id: m.id, label: m.name, sub: m.type, apply: () => addMediaClip(m) });
   return out;
 }

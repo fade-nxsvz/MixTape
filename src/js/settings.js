@@ -2,7 +2,7 @@
 // menu, or Ctrl+comma. Project settings (canvas, frame rate) stay in the editor's Details tab.
 import { el, icon, toast } from './util.js';
 import { state, emit, ASPECTS, saveProject } from './state.js';
-import { LOOKS, lookPref, setLookPref, themePref, setThemePref, SIZES, sizePref, setSizePref } from './theme.js';
+import { APPEARANCE, appearancePref, setAppearance, glowPref, setGlow, themePref, setThemePref, SIZES, sizePref, setSizePref } from './theme.js';
 import { rippleOn, setRipple, returnOnStop, setReturnOnStop, edgeMode, setEdgeMode } from './editprefs.js';
 import { sliderPrefs, SLIDER_SENS } from './slider.js';
 import { mediaPrefs, saveMediaPrefs, scrubPref, setScrubPref } from './media.js';
@@ -49,18 +49,73 @@ function ask(title, body, okLabel) {
   });
 }
 
-// ---------- sections ----------
+const layoutNotes = {
+  rewind: 'Timeline above the picture', mirror: 'Inspector on the left', vault: 'Full-height media bin',
+  splice: 'Full-width timeline', folio: 'Labelled side rail', studio: 'Icon rail and tape list',
+  compact: 'Smaller rows and controls', cassette: 'New tapes on the right', ink: 'Open rows and fine lines',
+  soft: 'Rounded picture cards', cobalt: 'Wide rail and quiet controls', capcut: 'Separated panel cards',
+  aftereffects: 'Narrow seams and layer bars', resolve: 'Compact panels and picture cards',
+};
+
+function sample(axis, id) {
+  const attrs = { 'aria-hidden': 'true' };
+  if (axis === 'look') return el('span', { ...attrs, class: 'workspace-map', 'data-map': id },
+    ...['tools', 'media', 'monitor', 'details', 'tracks'].map(part => el('span', { class: 'map-' + part })));
+  if (axis === 'palette') return el('span', { ...attrs, class: 'surface', 'data-palette': id },
+    el('span', {}, 'Tape'), el('span', {}, '01'), el('span', {}, '02'));
+  if (axis === 'highlight') return el('span', { ...attrs, class: 'cue', 'data-highlight': id },
+    icon('play', 16), el('span', {}, '00:08'), el('span', { class: 'cue-line' }));
+  return el('span', { ...attrs, class: 'type-sample', 'data-typeface': id }, 'MixTape 01');
+}
+
 function appearance() {
-  const note = el('div', { class: 'muted small set-note' });
-  const sayLook = () => { note.textContent = LOOKS.find((l) => l.id === lookPref()).note; };
-  sayLook();
-  return section('look', 'Appearance',
-    row('UI look', 'Changes type, corners, colours and a few layouts. Your projects look the same either way.',
-      el('div', { class: 'set-stack' }, select(LOOKS.map((l) => [l.id, l.name]), lookPref(), (v) => { setLookPref(v); sayLook(); }), note)),
-    row('Theme', 'Dark, light, or the same as Windows. The sun / moon button switches it too.',
-      select([['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as Windows']], themePref(), setThemePref)),
-    row('Interface size', 'Makes everything bigger or smaller: text, panels and icons.',
-      select(SIZES.map(([f, label]) => [f, label]), sizePref(), (v) => setSizePref(Number(v)))));
+  const gallery = el('div', { class: 'choices', id: 'appearance-choices' });
+  const more = btn('', () => expand(more.getAttribute('aria-expanded') !== 'true'));
+  more.setAttribute('aria-controls', gallery.id);
+  function expand(all) {
+    const cards = [...gallery.children];
+    const selected = gallery.querySelector('[aria-pressed="true"]');
+    const compact = cards.slice(0, 3);
+    if (selected && !compact.includes(selected)) compact[2] = selected;
+    for (const card of cards) card.classList.toggle('hidden', !all && !compact.includes(card));
+    gallery.classList.toggle('compact', !all);
+    more.setAttribute('aria-expanded', String(all));
+    more.textContent = all ? 'Show less' : `See all (${cards.length})`;
+  }
+  const mode = select([['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as Windows']], themePref(), setThemePref);
+  mode.setAttribute('aria-label', 'Color mode');
+  const colorRow = row('Color mode', 'Switch with the sun or moon button', mode);
+  const glow = toggle(glowPref(), setGlow);
+  glow.setAttribute('aria-label', 'Selection glow');
+  const glowRow = row('Selection glow', 'Outline selected tools and buttons with the highlight color', glow);
+  const tabs = Object.entries(APPEARANCE).map(([axis, { label }]) =>
+    el('button', { class: 'appearance-tab', 'data-axis': axis, onclick: () => show(axis) },
+      label, el('span', { class: 'axis-value' })));
+  function sync(axis) {
+    for (const b of tabs) {
+      const key = b.dataset.axis;
+      b.setAttribute('aria-pressed', String(key === axis));
+      b.lastChild.textContent = APPEARANCE[key].items[appearancePref(key)];
+    }
+    for (const b of gallery.children) b.setAttribute('aria-pressed', String(b.dataset.choice === appearancePref(axis)));
+  }
+  function show(axis) {
+    colorRow.classList.toggle('hidden', axis !== 'palette');
+    glowRow.classList.toggle('hidden', axis !== 'highlight');
+    gallery.dataset.axis = axis;
+    gallery.setAttribute('aria-label', APPEARANCE[axis].label);
+    gallery.replaceChildren(...Object.entries(APPEARANCE[axis].items).map(([id, name]) =>
+      el('button', { class: 'choice', 'data-choice': id, onclick: () => { setAppearance(axis, id); sync(axis); } },
+        sample(axis, id), el('span', { class: 'choice-label' }, name, icon('check', 16)),
+        axis === 'look' ? el('span', { class: 'choice-note' }, layoutNotes[id]) : null)));
+    sync(axis);
+    expand(false);
+  }
+  show('look');
+  return section('look', el('span', { class: 'appearance-heading' }, 'Appearance', more),
+    el('div', { class: 'appearance-tabs' }, tabs), colorRow, glowRow, gallery,
+    row('Interface size', 'Scales text, panels and icons together',
+      select(SIZES.map(([f, label]) => [f, label]), sizePref(), v => setSizePref(Number(v)))));
 }
 
 function editing() {
@@ -190,7 +245,7 @@ export function openSettings(start) {
   const page = { cleanup: [], shortcutsBusy: () => false };
   const main = el('div', { class: 'set-main' }, appearance(), editing(), keys(page), packs(), plugins(page), system());
   const navBtns = SECTIONS.map(([id, label, ic]) => el('button', { class: 'set-nav-btn', 'data-id': id, onclick: () => page.go(id) }, icon(ic, 15), el('span', {}, label)));
-  page.go = (id) => { const s = main.querySelector(`#set-${id}`); if (s) main.scrollTo({ top: s.offsetTop - main.offsetTop - 8, behavior: 'smooth' }); };
+  page.go = (id) => { const s = main.querySelector(`#set-${id}`); if (s) main.scrollTo({ top: s.offsetTop - main.offsetTop - 8 }); };
   const mark = () => {
     const y = main.scrollTop + 40;
     let cur = SECTIONS[0][0];

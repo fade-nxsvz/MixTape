@@ -1,7 +1,7 @@
 // Right panel: properties of the selected clip (keyframeable), effect stack, project details.
 import { state, on, commit, selectedClip, media, ASPECTS, dimsForAspect, makeClip, placeClip, select, findClip, walkClips } from './state.js';
 import { el, icon, clamp, hexToRgba, rgbaToHex, fmtShort } from './util.js';
-import { evalProp, setValue, toggleKey, keyIndexAt, hasKeys, EASINGS, prop, keyTimes, scaleKeys, ensureProp, setKey, forEachProp, remapped, srcTime, srcRange } from './keyframes.js';
+import { evalProp, setValue, toggleKey, keyIndexAt, hasKeys, EASINGS, prop, keyTimes, scaleKeys, ensureProp, setKey, forEachProp, remapped, srcTime, srcRange, retimeContents, followShift } from './keyframes.js';
 import { EFFECT_MAP, effectHint, controlsOf, applyEffectPreset } from './effects.js';
 import { setParent, parentCandidates, xctxFor } from './layers.js';
 import { enterGroup } from './state.js';
@@ -15,7 +15,7 @@ import { SHAPE_LIST, SHAPE_INFO, SHAPE_DEFAULTS } from './shapes.js';
 import { showTab } from './library.js';
 import { newEffect } from './ops.js';
 import { fitFor, mediaPrefs, saveMediaPrefs, scrubPref, setScrubPref, clearScrubCopies } from './media.js';
-import { themePref, setThemePref, LOOKS, lookPref, setLookPref } from './theme.js';
+import { APPEARANCE, appearancePref, setAppearance } from './theme.js';
 import { customFonts, pickFontFiles } from './fonts.js';
 import { rippleOn, setRipple, returnOnStop, setReturnOnStop, edgeMode, setEdgeMode } from './editprefs.js';
 import { makeMask, makePathMask, MASK_MODES, MATTE_MODES, MASK_SHAPES } from './masks.js';
@@ -86,7 +86,7 @@ function tabsFor(c) {
   if (k === 'shape') t.push(['shape', 'Shape']);
   t.push(['basic', k === 'adjustment' ? 'Layer' : k === 'group' ? 'Group' : 'Basic'], ['effects', 'Effects'], ['mask', 'Mask'], ['animation', 'Animation']);
   if (k === 'video') t.push(['speed', 'Speed'], ['audio', 'Audio']);
-  else if (k !== 'group' && (keyTimes(c).length || (c.speed || 1) !== 1)) t.push(['speed', 'Speed']); // speeds up or slows down its keyframes
+  else if (k === 'group' || keyTimes(c).length || (c.speed || 1) !== 1) t.push(['speed', 'Speed']); // speeds up or slows down its keyframes
   return t;
 }
 
@@ -411,9 +411,13 @@ function fieldBool(label, obj, key, onCh) {
   cb.addEventListener('change', () => { obj[key] = cb.checked; onCh && onCh(); commit(); });
   return el('div', { class: 'prop wide' }, el('span', { class: 'plabel' }, label), el('div', { class: 'ctl' }, cb), el('span'));
 }
-function fieldSelect(label, obj, key, options, onCh) {
-  const s = el('select', {}, ...options.map(([v, l]) => el('option', { value: v, selected: String(obj[key]) === String(v) }, l)));
-  s.addEventListener('change', () => { obj[key] = typeof obj[key] === 'number' ? Number(s.value) : s.value; onCh && onCh(); commit(); });
+function fieldSelect(label, obj, key, options, onCh, { projectEdit = true } = {}) {
+  const s = el('select', { 'aria-label': label }, ...options.map(([v, l]) => el('option', { value: v, selected: String(obj[key]) === String(v) }, l)));
+  s.addEventListener('change', () => {
+    obj[key] = typeof obj[key] === 'number' ? Number(s.value) : s.value;
+    onCh?.();
+    if (projectEdit) commit();
+  });
   return el('div', { class: 'prop wide' }, el('span', { class: 'plabel', title: label }, label), el('div', { class: 'ctl' }, s), el('span'));
 }
 const sect = (title, ...kids) => el('div', { class: 'sect' }, el('div', { class: 'sect-title' }, ...(Array.isArray(title) ? title : [title])), ...kids);
@@ -486,10 +490,38 @@ function shadowSection(c) {
   return sect([el('label', { class: 'check', style: { flex: 1 } }, sw, 'Shadow')], ...kids);
 }
 
+// An applied transition: its backdrop colour and its cut-outs, without opening the group.
+function transitionRows(g) {
+  const inside = []; walkClips((x) => inside.push(x), g.tracks);
+  const back = inside.filter((x) => x.kind === 'solid' && x.backdrop);
+  if (back.length) {
+    const proxy = { color: back[0].color };
+    const row = fieldColor('Backdrop', proxy, 'color');
+    const input = row.querySelector('input');
+    input.addEventListener('input', () => { back.forEach((x) => { x.color = input.value; }); requestRender(); });
+    input.addEventListener('change', () => commit());
+    bodyEl.appendChild(row);
+  }
+  for (const x of inside.filter((i) => i.slot && i.slot.type === 'subject' && media(i.slot.frame))) {
+    bodyEl.appendChild(el('div', { class: 'field-row' }, el('button', { class: 'btn', title: 'Open this cut-out in the brush editor', onclick: async () => {
+      const frame = media(x.slot.frame);
+      const { openCutout } = await import('./cutout.js');
+      const { importPaths } = await import('./media.js');
+      openCutout({ path: frame.path, name: frame.name, saveLabel: 'Save and use here', onSaved: async (f) => {
+        const [nm] = await importPaths([f]);
+        if (!nm) return;
+        x.mediaId = nm.id;
+        commit(); build(true);
+      } });
+    } }, icon('mask', 15), `Fix cut-out ${x.slot.from}`)));
+  }
+}
+
 function renderBasic(c) {
   const T = c.transform;
   if (c.kind === 'null') bodyEl.appendChild(el('div', { class: 'hint' }, 'A null is an invisible layer. Link layers to it, then move, scale, rotate or animate the null to move them all together around the null. At position 0, scale 100 and rotation 0 it changes nothing, so its numbers always say exactly what it does.'));
   if (c.kind === 'group') bodyEl.appendChild(el('div', { class: 'field-row' }, el('button', { class: 'btn accent', onclick: () => enterGroup(c.id) }, icon('group', 15), 'Open group'), el('button', { class: 'btn', onclick: ungroupSelection }, 'Ungroup')));
+  if (c.kind === 'group' && c.trans) transitionRows(c);
   if (c.kind === 'scene3d') { bodyEl.appendChild(el('div', { class: 'field-row' }, el('button', { class: 'btn accent', onclick: async () => (await import('./scene3d-editor.js')).openSceneEditor(c.id) }, icon('orbit', 15), 'Open 3D editor'))); bodyEl.appendChild(sceneCameraSection(c)); }
   if (c.kind === 'image' && media(c.mediaId)) {
     bodyEl.appendChild(el('div', { class: 'field-row' }, el('button', { class: 'btn', title: 'Cut out the subject (or the background) with AI and brushes. The cut-out picture replaces this one on the timeline.', onclick: async () => {
@@ -752,7 +784,6 @@ function renderAnimation(c) {
     fieldSelect('Type', a, 'type', opts),
     fieldNum('Duration (s)', a, 'dur', 0.05, Math.max(0.1, Math.min(5, c.duration)), 0.05));
   bodyEl.append(block('in', c.animIn), block('out', c.animOut));
-  bodyEl.appendChild(el('button', { class: 'btn', onclick: () => showTab('transitions') }, 'Browse animations'));
   bodyEl.appendChild(el('div', { class: 'hint' }, 'For custom motion, use keyframes on the Basic tab and effect parameters. Easing per keyframe gives smooth "velocity" moves.'));
 }
 
@@ -767,7 +798,15 @@ function renderSpeed(c) {
     c.keyScale = undefined;
     scaleKeys(c, ratio); // every keyframe (transform, effects, masks, camera, audio) keeps its place in the motion
     c.speed = ns;
-    c.duration = Math.max(1 / state.project.fps, nd);
+    nd = Math.max(1 / state.project.fps, nd);
+    if (c.kind === 'group') {
+      retimeContents(c, ratio);
+      const end = c.start + c.duration;
+      const later = findClip(c.id).track.clips.filter((x) => x !== c && x.start >= end - 1e-6);
+      const by = followShift(later.map((x) => x.start), end, c.start + nd);
+      if (later.length) for (const x of later) x.start += by;
+    }
+    c.duration = nd;
   };
   const row = fieldNum('Speed (x)', s, 'speed', 0.1, 10, 0.05, apply);
   const isMedia = c.kind === 'video' || c.kind === 'audio';
@@ -1121,7 +1160,7 @@ function renderDetails() {
           ? el('a', { class: 'v link', title: `${state.filePath}\n(click to show in its folder)`, onclick: () => window.api.reveal(state.filePath) }, state.filePath.split(/[\\/]/).pop())
           : el('span', { class: 'v' }, '—'),
         el('span', { class: 'k' }, 'Canvas'), el('span', { class: 'v' }, `${P.width} × ${P.height}`),
-        el('span', { class: 'k' }, 'Media'), el('span', { class: 'v' }, `${P.media.length} item(s)`))),
+        el('span', { class: 'k' }, 'Media'), el('span', { class: 'v' }, `${P.media.length} ${P.media.length === 1 ? 'item' : 'items'}`))),
     sect('Canvas',
       fieldSelect('Aspect ratio', aspect, 'a', aspectOpts, changeAspect),
       fieldSelect('Frame rate', P, 'fps', fpsOpts),
@@ -1130,10 +1169,12 @@ function renderDetails() {
       el('div', { class: 'field-row' },
         el('button', { class: 'btn small', disabled: P.bg === defaultBg(), title: 'New projects start with this background', onclick: (e) => { setDefaultBg(P.bg); e.currentTarget.disabled = true; toast(`New projects will use ${bgName(P.bg)}`, 'ok'); } }, 'Use for new projects')),
       isTransparentBg(P.bg) ? el('div', { class: 'hint warn' }, 'Export as MOV (ProRes 4444) or WebM (VP9) to keep transparency.') : null),
-    sect('Look',
-      ((t) => fieldSelect('Theme', t, 'v', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as Windows']], () => setThemePref(t.v)))({ v: themePref() }),
-      ((l) => fieldSelect('UI look', l, 'v', LOOKS.map((x) => [x.id, x.name]), () => setLookPref(l.v)))({ v: lookPref() }),
-      el('div', { class: 'field-row' }, el('button', { class: 'btn small', title: 'Every app setting: looks, shortcuts, plugins, updates (Ctrl+,)', onclick: () => import('./settings.js').then((m) => m.openSettings()) }, 'All settings…'))),
+    sect('Appearance',
+      ...Object.entries(APPEARANCE).map(([axis, { label, items }]) => {
+        const choice = { value: appearancePref(axis) };
+        return fieldSelect(label, choice, 'value', Object.entries(items), () => setAppearance(axis, choice.value), { projectEdit: false });
+      }),
+      el('div', { class: 'field-row' }, el('button', { class: 'btn small', title: 'Every app setting: appearance, shortcuts, plugins, updates (Ctrl+,)', onclick: () => import('./settings.js').then((m) => m.openSettings()) }, 'All settings…'))),
     sect('Preview copies', ...previewCopyRows()),
     sect('Editor',
       fieldSelect('Slider speed', sens, 'v', SLIDER_SENS, () => { sliderPrefs.sens = Number(sens.v); }),

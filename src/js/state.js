@@ -15,6 +15,7 @@ export const state = {
   snap: true,
   quality: 'auto',
   exporting: false,
+  draft: null, // set while the transition mini-editor has a scratch project loaded (transui.js)
 };
 
 // ---------- events ----------
@@ -206,6 +207,15 @@ function pruneList(tracks, root) {
 export function pruneTracks() {
   const p = state.project;
   p.tracks = pruneList(p.tracks, true);
+  pruneGenerated(p);
+}
+// Pictures a transition or aura made for itself (frames, cut-outs) leave with the last layer that uses them.
+export const isGenerated = (m) => !!m.gen;
+function pruneGenerated(p) {
+  if (!p.media.some(isGenerated)) return;
+  const used = new Set();
+  walkClips((c) => { if (c.mediaId) used.add(c.mediaId); if (c.slot && c.slot.frame) used.add(c.slot.frame); }, p.tracks);
+  p.media = p.media.filter((m) => !isGenerated(m) || used.has(m.id));
 }
 
 // New ids for a clip, its effects and (for groups) every clip inside; parent links inside a group follow the new ids.
@@ -365,6 +375,20 @@ export function applyExternal(fn) {
 }
 // The project as of the last commit (collab.js diffs against it).
 export function lastSnapshot() { return lastSnap; }
+
+// Put the open project aside (with its undo history) while a scratch one is edited, then bring it back.
+export function stashProject() {
+  return { project: state.project, filePath: state.filePath, time: state.time, sel: state.sel, multi: state.multi, ctx: state.ctx, undo: [...undoStack], redo: [...redoStack], lastSnap };
+}
+export function restoreStash(s) {
+  const { undo: u, redo: r, lastSnap: snap, ...rest } = s;
+  Object.assign(state, rest);
+  undoStack.splice(0, undoStack.length, ...u); redoStack.splice(0, redoStack.length, ...r);
+  lastSnap = snap;
+  emit('load');
+  emit('project');
+  emit('select', state.sel);
+}
 
 // ---------- save / load ----------
 export async function saveProject() {

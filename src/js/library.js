@@ -1,24 +1,24 @@
 // Left panel: material tabs (Media, Audio, Text, Shapes, Effects, Transitions, Filters, Adjustment).
-import { state, on, allClips, selectedClip, localNow } from './state.js';
+import { state, on, allClips, selectedClip, localNow, isGenerated } from './state.js';
 import { el, icon, fmtShort, toast, mediaUrl, basename, foldHints } from './util.js';
 import { customFonts, pickFontFiles } from './fonts.js';
 import { renderManga } from './manga.js';
 import { EFFECTS, CATEGORIES } from './effects.js';
-import { FILTERS, ANIMS, TEXT_PRESETS } from './presets.js';
-import { CUT_TRANSITIONS, cutPair, addCutTransition } from './cuttrans.js';
+import { FILTERS, TEXT_PRESETS } from './presets.js';
+import { renderTransitions, renderLooks } from './transui.js';
 import { SHAPE_LIST, SHAPE_DEFAULTS, shapeD } from './shapes.js';
 import { openPresetExport, importPack, locateMedia } from './packs.js';
 import { listPresets, insertPreset, deletePreset, promptSavePreset, presetGroup, saveCurvePreset, askText, refreshThumb } from './userpresets.js';
-import { importDialog, importPaths, addMediaClip } from './media.js';
-import { applyEffect, applyFilter, applyAnim, addTextClip, addShapeClip, addSolid, addAdjustment, addNull, addEmptyGroup, addCamera } from './ops.js';
+import { importDialog, importPaths, addMediaClip, removeMedia } from './media.js';
+import { applyEffect, applyFilter, addTextClip, addShapeClip, addSolid, addAdjustment, addNull, addEmptyGroup, addCamera } from './ops.js';
 import { groupSelection, parentSelectionToNewNull } from './clipmenu.js';
 import { ensureSfx } from './sfx.js';
-import { effectPreview, animPreview } from './fxpreview.js';
+import { effectPreview } from './fxpreview.js';
 import { layoutState, setDrawerOpen, drawerOpen, rememberTab } from './layout.js';
 
 const TABS = [
   ['media', 'Media', 'media'], ['audio', 'Audio', 'audio'], ['text', 'Text', 'text'], ['shapes', 'Shapes', 'shapes'], ['elements', 'Elements', 'box'],
-  ['effects', 'Effects', 'effects'], ['transitions', 'Transitions', 'transitions'], ['filters', 'Filters', 'filters'], ['adjust', 'Adjust', 'adjust'], ['presets', 'Presets', 'bookmark'],
+  ['effects', 'Effects', 'effects'], ['transitions', 'Transitions', 'transitions'], ['filters', 'Filters', 'filters'], ['adjust', 'Adjust', 'adjust'], ['cc', 'CC', 'cc'], ['aura', 'Aura', 'aura'], ['shake', 'Shakes', 'shake'], ['presets', 'Presets', 'bookmark'],
   ['manga', 'Animate', 'manga'],
 ];
 // tabs added by plugins (plugins.js): id -> render(root)
@@ -26,7 +26,7 @@ const PLUGIN_RENDER = {};
 // tabs shown only for one kind of project
 const KIND_TABS = {}; // tabs that only show in one kind of project (none now: the manga tools work in any project)
 const OPEN_FOR_KIND = { manga: 'manga' }; // the tab a kind of project opens on
-const ui = { tab: 'media', sub: {}, search: '', filterIntensity: 100, animWhich: 'in', animDur: 0.5 };
+const ui = { tab: 'media', sub: {}, search: '', filterIntensity: 100 };
 let tabsEl; let subEl; let contentEl;
 
 const CAT_COLORS = {
@@ -62,8 +62,8 @@ export function initLibrary() {
   });
   on('project', () => { if (ui.tab === 'manga') renderContent(); });
   on('mangaui', () => { if (ui.tab === 'manga') renderContent(); });
-  on('select', () => { if (ui.tab === 'transitions' || ui.tab === 'filters' || ui.tab === 'elements' || ui.tab === 'manga') renderContent(); });
-  on('presets', () => { if (ui.tab === 'presets') renderContent(); });
+  on('select', () => { if (ui.tab === 'filters' || ui.tab === 'elements' || ui.tab === 'manga') renderContent(); });
+  on('presets', () => { if (['presets', 'transitions', 'cc', 'aura', 'shake'].includes(ui.tab)) renderContent(); });
   showTab(layoutState.railTab && TABS.some((t) => t[0] === layoutState.railTab) ? layoutState.railTab : 'media', undefined, { keepClosed: true });
 }
 
@@ -119,7 +119,7 @@ const SUBS = {
   elements: ['Objects'],
   presets: ['Layers', 'Audio', 'Graphs'],
   effects: ['All', ...CATEGORIES],
-  transitions: ['In', 'Out'],
+  transitions: ['Intro', 'Outro', 'Cut'],
   filters: ['All'],
   adjust: ['Adjust'],
 };
@@ -129,14 +129,14 @@ function renderSubnav() {
   const list = SUBS[ui.tab] || [];
   if (!ui.sub[ui.tab]) ui.sub[ui.tab] = list[0];
   list.forEach((s) => {
-    subEl.appendChild(el('button', { class: ui.sub[ui.tab] === s ? 'active' : '', onclick: () => { ui.sub[ui.tab] = s; if (ui.tab === 'transitions') ui.animWhich = s.toLowerCase(); renderSubnav(); renderContent(); } }, s));
+    subEl.appendChild(el('button', { class: ui.sub[ui.tab] === s ? 'active' : '', onclick: () => { ui.sub[ui.tab] = s; renderSubnav(); renderContent(); } }, s));
   });
 }
 
 function renderContent() {
   contentEl.innerHTML = '';
   if (!state.project) return;
-  const fn = { media: renderMedia, audio: renderAudio, text: renderText, shapes: renderShapes, elements: renderElements, effects: renderEffects, transitions: renderTransitions, filters: renderFilters, adjust: renderAdjust, presets: renderPresets, manga: renderManga }[ui.tab] || PLUGIN_RENDER[ui.tab];
+  const fn = { media: renderMedia, audio: renderAudio, text: renderText, shapes: renderShapes, elements: renderElements, effects: renderEffects, transitions: (r) => renderTransitions(r, ui.sub.transitions), filters: renderFilters, adjust: renderAdjust, cc: (r) => renderLooks(r, 'cc'), aura: (r) => renderLooks(r, 'aura'), shake: (r) => renderLooks(r, 'shake'), presets: renderPresets, manga: renderManga }[ui.tab] || PLUGIN_RENDER[ui.tab];
   if (titleEl) titleEl.title = '';
   contentEl.dataset.tab = ui.tab; // a plugin tab can check this to redraw itself only while it is showing
   const done = () => { foldHints(contentEl, titleEl); applyFilterBox(); };
@@ -145,15 +145,15 @@ function renderContent() {
 
 // ---------- Media ----------
 function renderMedia(root) {
-  const dz = el('div', { class: 'dropzone', onclick: () => importDialog() },
-    el('div', { class: 'dz-title' }, el('span', { class: 'plus' }, '+'), 'Import'),
-    el('div', { class: 'muted small' }, 'Click or drag videos, photos and audio files here'));
+  const dz = el('button', { class: 'dropzone', onclick: () => importDialog() },
+    el('div', { class: 'dz-title' }, el('span', { class: 'plus' }, icon('plus', 16)), 'Import'),
+    el('div', { class: 'muted small' }, 'Drop video, photos or audio'));
   root.appendChild(dz);
   const sub = ui.sub.media;
   const used = new Map();
   allClips().forEach((c) => { if (c.mediaId) used.set(c.mediaId, (used.get(c.mediaId) || 0) + 1); });
-  const items = state.project.media.filter((m) => m.type !== 'model').filter((m) => sub === 'All' || (sub === 'Videos' && m.type === 'video') || (sub === 'Photos' && m.type === 'image') || (sub === 'Audio' && m.type === 'audio'));
-  if (!items.length) { root.appendChild(el('div', { class: 'empty small' }, 'No media yet. Import files to get started.')); return; }
+  const items = state.project.media.filter((m) => m.type !== 'model' && !isGenerated(m)).filter((m) => sub === 'All' || (sub === 'Videos' && m.type === 'video') || (sub === 'Photos' && m.type === 'image') || (sub === 'Audio' && m.type === 'audio')).reverse(); // newest first
+  if (!items.length) { root.appendChild(el('div', { class: 'empty small' }, sub === 'All' ? 'No media yet' : `No ${sub.toLowerCase()} in this tape`)); return; }
   const grid = el('div', { class: 'media-grid' });
   items.forEach((m) => {
     const th = el('div', { class: 'mthumb', style: m.thumb ? { backgroundImage: `url(${m.thumb})` } : {} });
@@ -166,6 +166,12 @@ function renderMedia(root) {
       th.appendChild(el('button', { class: 'mlocate', title: `Find ${m.name} on this PC`, onclick: (e) => { e.stopPropagation(); locateMedia(m); } }, icon('folder', 13), 'Locate…'));
     } else if (m.scrubState === 'pending') th.appendChild(el('span', { class: 'mopt', title: 'Making a preview copy so scrubbing and frame steps are smooth. Export still uses the original.' }, 'OPTIMISING'));
     else if (used.get(m.id)) th.appendChild(el('span', { class: 'mused' }, 'Added'));
+    th.appendChild(el('button', { class: 'mdel', title: 'Delete from this project (the file stays on your PC)', onclick: (e) => {
+      e.stopPropagation();
+      const n = used.get(m.id);
+      if (n && !window.confirm(`Delete "${m.name}"? ${n} layer${n > 1 ? 's' : ''} using it will be removed too.`)) return;
+      removeMedia(m.id);
+    } }, icon('trash', 13)));
     th.appendChild(el('button', { class: 'madd', title: 'Add to timeline at playhead', onclick: (e) => { e.stopPropagation(); addMediaClip(m); } }, icon('plus', 14)));
     if (m.type === 'video' && !m.missing) {
       // interpolate / enhance this file into a new media item
@@ -217,10 +223,10 @@ async function renderAudio(root) {
   if (ui.sub.audio === 'Imported') {
     root.appendChild(el('button', { class: 'btn block', onclick: () => importDialog('audio') }, icon('plus', 16), 'Import audio'));
     root.appendChild(el('div', { class: 'hint' }, 'Music, voice-overs and sound effects from your computer. Video files with sound can also be added as audio-only.'));
-    const items = state.project.media.filter((m) => m.type === 'audio');
+    const items = state.project.media.filter((m) => m.type === 'audio').reverse();
     if (!items.length) root.appendChild(el('div', { class: 'empty small' }, 'No audio imported yet.'));
     items.forEach((m) => root.appendChild(audioRow(m.name, m.duration, m.path, () => addMediaClip(m), m.id)));
-    const vids = state.project.media.filter((m) => m.type === 'video' && m.hasAudio);
+    const vids = state.project.media.filter((m) => m.type === 'video' && m.hasAudio).reverse();
     if (vids.length) {
       root.appendChild(el('div', { class: 'lib-section-title' }, 'Extract audio from video'));
       vids.forEach((m) => root.appendChild(audioRow(m.name, m.duration, m.path, () => addAudioFromVideo(m))));
@@ -432,36 +438,6 @@ function renderEffects(root) {
     if (!gridHolder.children.length) gridHolder.appendChild(el('div', { class: 'empty small' }, 'No effects match.'));
   }
   drawGrid();
-}
-
-// ---------- Transitions (in/out animations) ----------
-function renderTransitions(root) {
-  const which = ui.animWhich;
-  const sc = selectedClip();
-  root.appendChild(el('div', { class: 'hint' }, `${which === 'in' ? 'Intro' : 'Outro'} animation for the selected clip. Overlap two clips on different tracks with Fade for a cross-dissolve.`));
-  const dur = el('input', { type: 'range', min: 0.1, max: 3, step: 0.05, value: ui.animDur });
-  const durLabel = el('span', { class: 'muted small' }, `${ui.animDur.toFixed(2)}s`);
-  dur.addEventListener('input', () => { ui.animDur = Number(dur.value); durLabel.textContent = `${ui.animDur.toFixed(2)}s`; });
-  dur.addEventListener('change', () => { const c = selectedClip(); if (c) { const a = which === 'in' ? c.animIn : c.animOut; if (a.type !== 'none') applyAnim(which, a.type, ui.animDur); } });
-  root.appendChild(el('div', { class: 'field-row' }, el('label', {}, 'Duration'), dur, durLabel));
-  const current = sc ? (which === 'in' ? sc.animIn : sc.animOut).type : null;
-  const grid = el('div', { class: 'tile-grid' });
-  Object.entries(ANIMS).forEach(([id, label]) => {
-    const prev = animPreview(el('div', { class: 'tprev', style: { background: 'linear-gradient(135deg,#243b55,#141e30)' } }, el('span', { class: 'fx-glyph', style: { fontSize: '15px' } }, id === 'none' ? '∅' : label.split(' ')[0])), id); // content colour
-    grid.appendChild(el('div', { class: `tile ${current === id ? 'selected' : ''}`, onclick: () => applyAnim(which, id, ui.animDur) }, prev, el('div', { class: 'tname' }, label)));
-  });
-  root.appendChild(grid);
-  if (!sc) root.appendChild(el('div', { class: 'hint keep', style: { marginTop: '10px' } }, 'Select a clip on the timeline to apply.'));
-  // between two clips: the selected clip and the one touching it on the same track
-  const pair = sc ? cutPair() : null;
-  root.appendChild(el('div', { class: 'sub-title', style: { marginTop: '14px' } }, 'Between clips'));
-  root.appendChild(el('div', { class: 'hint' }, pair ? `Blends ${pair[0].name || 'this clip'} into ${pair[1].name || 'the next'} over the Duration above. The later clip moves to the track above so the two overlap.` : 'Select a clip that touches the next one on its track (end to start) to blend one into the other.'));
-  const cg = el('div', { class: 'tile-grid' });
-  for (const T of CUT_TRANSITIONS) {
-    const prev = animPreview(el('div', { class: 'tprev', style: { background: 'linear-gradient(135deg,#243b55,#141e30)' } }, el('span', { class: 'fx-glyph', style: { fontSize: '15px' } }, T.name.split(' ')[0])), T.in); // content colour
-    cg.appendChild(el('div', { class: `tile ${pair ? '' : 'disabled'}`, title: pair ? `${T.name} between the two clips` : 'Select a clip at a cut first', onclick: () => { if (addCutTransition(T.id, ui.animDur)) renderContent(); } }, prev, el('div', { class: 'tname' }, T.name)));
-  }
-  root.appendChild(cg);
 }
 
 // ---------- Filters ----------

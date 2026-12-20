@@ -5,13 +5,15 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' app: media: data: blob: https:; media-src 'self' app: media: blob:; connect-src 'self' app: media: data: blob:; style-src 'self' app: 'unsafe-inline'; script-src 'self' app: 'sha256-KA/zsLaTuvGhzsxWFGDiC7udS111oQdegymZtI7sWIM='; font-src 'self' app: data:">
   <title>MixTape</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="workspaces.css">
+  <link rel="stylesheet" href="appearance.css">
 </head>
 <body>
   <!-- Home screen -->
   <div id="home" class="screen">
     <header class="home-top">
       <div class="brand"><span class="brand-mark"></span>MixTape</div>
-      <div class="home-search-wrap"><input type="search" id="home-search" placeholder="Find a tape…  (just start typing)" spellcheck="false"></div>
+      <div class="home-search-wrap"><input type="search" id="home-search" placeholder="Find a tape" aria-label="Find a tape" title="Start typing to find a tape" spellcheck="false"></div>
       <div class="home-top-right">
         <span class="badge" id="home-ffmpeg"></span>
         <button class="icon-btn" id="theme-btn-home" title="Theme"></button>
@@ -23,23 +25,56 @@
     <div class="home-body">
       <aside class="new-tape">
         <div class="nt-label">New tape</div>
-        <div class="tape-drop" id="tape-drop" tabindex="0">
+        <div class="tape-drop" id="tape-drop" tabindex="0" role="button">
           <div class="td-reels"><span></span><span></span></div>
           <div class="td-title">Drop a clip</div>
-          <div class="td-sub">New project at the clip's exact size and frame rate, with the clip already on the timeline. Or click to pick one.</div>
+          <div class="td-sub">Or click to start a tape at the clip’s size and frame rate</div>
         </div>
-        <div class="nt-label">Blank <span class="muted" id="nt-hint">Ctrl+N</span></div>
+        <div class="nt-label blank-label">Blank tape <span class="muted" id="nt-hint">Ctrl+N</span></div>
         <div class="aspect-row" id="aspect-row"></div>
-        <div class="nt-label">Tools <span class="muted">work on a file, no project</span></div>
+        <div class="nt-label tools-label">Tools <span class="muted">Use without a project</span></div>
         <div class="tool-row" id="tool-row"></div>
-        <div class="home-foot muted small">Projects save on their own to Documents\MixTape\Projects</div>
+        <div class="home-foot muted small">Autosaves to Documents\MixTape\Projects</div>
       </aside>
       <main class="shelf">
-        <div class="shelf-head"><span class="nt-label">Shelf</span><span class="muted small mono" id="shelf-count"></span><span class="muted small shelf-keys">↑ ↓ to pick · Enter to open</span></div>
+        <div class="shelf-head"><span class="nt-label">Shelf</span><span class="muted small mono" id="shelf-count"></span><span class="muted small shelf-keys"><kbd>↑</kbd> <kbd>↓</kbd> Select · <kbd>Enter</kbd> Open</span></div>
+        <div class="shelf-columns"><span>Tape</span><span>Duration</span><span>Format</span><span>Last edited</span></div>
         <div class="shelf-list" id="project-grid"></div>
+        <div class="shelf-miss hidden" role="status">No matching tapes</div>
       </main>
     </div>
   </div>
+
+  <!-- A blank cassette label, using the active workspace's ink and paper colours. -->
+  <template id="blank-tape">
+    <svg class="shelf-art" width="208" height="132" viewBox="0 0 208 132" aria-hidden="true" fill="none">
+      <defs>
+        <g id="reel">
+          <circle r="15" stroke="var(--faint)" fill="var(--bg)"/>
+          <circle r="11" stroke="var(--text-2)" stroke-width="4" stroke-dasharray="1.6 4.4" pathLength="36"/>
+          <circle r="8" stroke="var(--muted)" stroke-width="2"/>
+        </g>
+        <g id="screw" stroke="var(--muted)"><circle r="2.5"/><path d="M-1 1l2-2"/></g>
+      </defs>
+      <rect x="2" y="2" width="204" height="128" rx="10" fill="var(--raised)" stroke="var(--faint)"/>
+      <rect x="14" y="14" width="180" height="84" rx="6" fill="var(--panel)" stroke="var(--line)"/>
+      <path d="M14 36V20a6 6 0 0 1 6-6h168a6 6 0 0 1 6 6v16Z" fill="currentColor"/>
+      <path d="M26 28h109m8 0h39" stroke="var(--on-accent)" opacity=".55"/>
+      <path d="M14 59h180M14 71h180" stroke="currentColor" stroke-width="6"/>
+      <rect x="33" y="44" width="142" height="42" rx="21" fill="var(--raised)" stroke="var(--line)"/>
+      <use href="#reel" x="55" y="65"/><use href="#reel" x="153" y="65"/>
+      <rect x="80" y="54" width="48" height="22" rx="4" fill="var(--bg)" stroke="var(--faint)"/>
+      <path d="M81 56h12q7 9 0 18H81Zm46 0h-5q-4 9 0 18h5Z" fill="var(--faint)"/>
+      <path d="M85 81h38" stroke="var(--muted)" stroke-width="3" stroke-dasharray="1 5"/>
+      <path d="M34 130l8-24h124l8 24" stroke="var(--faint)"/>
+      <g fill="var(--bg)" stroke="var(--faint)">
+        <circle cx="55" cy="120" r="4"/><circle cx="153" cy="120" r="4"/>
+        <rect x="72" y="112" width="10" height="9" rx="2"/><rect x="126" y="112" width="10" height="9" rx="2"/>
+      </g>
+      <use href="#screw" x="10" y="10"/><use href="#screw" x="198" y="10"/>
+      <use href="#screw" x="10" y="122"/><use href="#screw" x="198" y="122"/><use href="#screw" x="104" y="92"/>
+    </svg>
+  </template>
 
   <!-- Editor -->
   <div id="editor" class="screen hidden">

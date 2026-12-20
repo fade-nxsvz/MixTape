@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('api', {
   listPresets: () => inv('presets:list'),
   savePreset: (p) => inv('presets:save', p),
   deletePreset: (id) => inv('presets:delete', id),
+  transitionSample: (name, data) => inv('transitions:sample', name, data),
 
   sessionLogStart: () => inv('sessionlog:start'),
   sessionLogAppend: (file, lines) => inv('sessionlog:append', file, lines),

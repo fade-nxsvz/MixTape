@@ -540,6 +540,14 @@ ipcMain.handle('presets:save', async (e, preset) => {
   await fsp.writeFile(presetFile(preset.id), JSON.stringify(preset));
   return true;
 });
+// The placeholder pictures of the transition mini-editor (userData/transitions), overwritten each time.
+ipcMain.handle('transitions:sample', async (e, name, data) => {
+  const dir = path.join(app.getPath('userData'), 'transitions');
+  await fsp.mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${String(name).replace(/[^a-z0-9-]/gi, '')}.png`);
+  await fsp.writeFile(file, Buffer.from(data));
+  return file;
+});
 ipcMain.handle('presets:delete', async (e, id) => { try { await shell.trashItem(presetFile(id)); } catch { /* already gone */ } return true; });
 
 // ---------- IPC: session log (opt-in; Documents\MixTape\Session logs\session-<date>_<time>.jsonl) ----------
@@ -774,7 +782,8 @@ function buildExportArgs(o, filterFile) {
   segs.forEach((s) => args.push('-i', s.path));
   let nextInput = segs.length + 1;
   const vfmt = pixFmt(o.codec);
-  const filters = [`[0:v]vflip,format=${vfmt}[vout]`];
+  // RGB to YUV with the HD (BT.709) matrix; tagged below, or players guess and shift the colours.
+  const filters = [`[0:v]vflip,scale=out_color_matrix=bt709:out_range=tv,format=${vfmt}[vout]`];
   const ff = ffFilters || new Set();
   if (segs.length) {
     const labels = [];
@@ -818,6 +827,7 @@ function buildExportArgs(o, filterFile) {
   const kbps = Math.round(o.bitrateMbps * 1000);
   args.push(...encoderArgs(o.encoder, kbps, o.preset));
   if (o.codec === 'hevc' && !o.encoder.startsWith('libx265')) args.push('-tag:v', 'hvc1');
+  args.push('-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv');
   args.push('-r', String(o.fps), '-g', String(Math.max(1, Math.round(o.fps * 2))));
   if (segs.length) {
     if (o.format === 'webm') args.push('-c:a', 'libopus', '-b:a', '256k', '-ar', '48000');

@@ -325,8 +325,35 @@ export function smartStroke(px, mask, W, H, pts, r, target, base = mask.slice())
   return [x0, y0, x1, y1];
 }
 
+// ---------- cut-out without the editor ----------
+// The saved model and quality on one picture. Returns PNG bytes (subject on transparency), or null when the
+// editor was opened for a model download and then closed without saving.
+export async function autoCutout(path) {
+  const st = await window.api.bgStatus();
+  const m = st.models.find((x) => x.id === prefs.model) || st.models[0];
+  if (!m.installed) {
+    toast('Download the cut-out model, press Auto cutout, then save.', 'warn', 8000);
+    return new Promise((resolve) => {
+      openCutout({ path, name: path.split(/[\\/]/).pop(), saveLabel: 'Save and use here', onClose: () => resolve(null),
+        onSaved: async (f) => resolve(new Uint8Array(await (await fetch(mediaUrl(f))).arrayBuffer())) }).then((h) => { if (!h) resolve(null); });
+    });
+  }
+  const img = new Image(); img.crossOrigin = 'anonymous'; img.src = mediaUrl(path); await img.decode();
+  const k = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+  const W = Math.round(img.naturalWidth * k); const H = Math.round(img.naturalHeight * k);
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, W, H);
+  const data = g.getImageData(0, 0, W, H);
+  const best = prefs.quality !== 'fast';
+  const r = await window.api.bgRun(m.id, path, best ? 'best' : 'fast');
+  const mask = softenMask(best ? refineMask(data.data, W, H, r) : upscaleMask(r.mask, r.mw, W, H, r.mh), W, H, prefs.soft);
+  for (let i = 0; i < W * H; i++) data.data[i * 4 + 3] = Math.min(data.data[i * 4 + 3], mask[i]);
+  g.putImageData(data, 0, 0);
+  return new Uint8Array(await (await new Promise((res) => cv.toBlob(res, 'image/png'))).arrayBuffer());
+}
+
 // ---------- editor ----------
-// opts: { path, name, onSaved(file), saveLabel }
+// opts: { path, name, onSaved(file), onClose() (closed without saving), saveLabel }
 export async function openCutout(opts) {
   const img = new Image();
   img.crossOrigin = 'anonymous';
@@ -414,7 +441,7 @@ export async function openCutout(opts) {
     status);
   foldHints(side, side.querySelectorAll(':scope > .sect-title')[2]); // the how-to goes on the Tools title
   const modal = el('div', { class: 'modal cut-modal' },
-    el('div', { class: 'modal-head' }, el('span', { style: { display: 'flex', alignItems: 'center', gap: '8px' } }, icon('mask', 16), `Remove background · ${opts.name || ''}`), el('button', { class: 'icon-btn', onclick: () => close() }, icon('x', 16))),
+    el('div', { class: 'modal-head' }, el('span', { style: { display: 'flex', alignItems: 'center', gap: '8px' } }, icon('mask', 16), `Remove background · ${opts.name || ''}`), el('button', { class: 'icon-btn', onclick: () => { close(); if (opts.onClose) opts.onClose(); } }, icon('x', 16))),
     el('div', { class: 'cut-body' }, side, stage),
     el('div', { class: 'modal-foot' }, el('span', { class: 'muted small', style: { marginRight: 'auto' } }, `${W} × ${H}${k < 1 ? ` (scaled from ${img.naturalWidth} × ${img.naturalHeight})` : ''}`), cancelBtn, saveBtn));
   const back = el('div', { class: 'modal-back' }, modal);
@@ -716,7 +743,7 @@ export async function openCutout(opts) {
     else if (e.key === ']') { stop(); setSize(Math.max(prefs.size + 1, prefs.size * 1.2)); }
     else if (e.key === ' ') { stop(); if (!spaceDown) { spaceDown = true; cv.style.cursor = 'grab'; drawView(); } }
     else if (e.key === 'Backspace' && tool === 'select') { stop(); if (sel.box && !sel.pts.length) sel.box = null; else sel.pts.pop(); runSel(); }
-    else if (e.key === 'Escape') { stop(); if (tool === 'select' && (sel.pts.length || sel.box)) clearSel(); else close(); }
+    else if (e.key === 'Escape') { stop(); if (tool === 'select' && (sel.pts.length || sel.box)) clearSel(); else { close(); if (opts.onClose) opts.onClose(); } }
     else if (!e.ctrlKey && !e.altKey) stop(); // keep timeline shortcuts away while editing
   };
   const onKeyUp = (e) => { if (e.key === ' ') { spaceDown = false; cv.style.cursor = ''; if (back.isConnected) drawView(); } };
@@ -749,7 +776,7 @@ export async function openCutout(opts) {
 
   // ---------- save ----------
   const close = () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keyup', onKeyUp, true); back.remove(); };
-  cancelBtn.onclick = close;
+  cancelBtn.onclick = () => { close(); if (opts.onClose) opts.onClose(); };
   async function save() {
     saveBtn.disabled = true;
     const out = document.createElement('canvas'); out.width = W; out.height = H;

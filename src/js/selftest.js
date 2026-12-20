@@ -15,7 +15,7 @@ import { saveSelectionAsPreset, listPresets, insertPreset, deletePreset } from '
 import { SHAPE_LIST, SHAPE_DEFAULTS } from './shapes.js';
 import { openClipMenu } from './clipmenu.js';
 import * as SRC from './sources.js';
-import { showTab } from './library.js';
+import { showTab, libraryTabs } from './library.js';
 import { splitDelete, setFrameSnapAlways, frameSnap, setZoom } from './timeline.js';
 import { makeMask } from './masks.js';
 import { toggleGraph } from './grapheditor.js';
@@ -30,6 +30,226 @@ import { upgradeParentLinks } from './links.js';
 import { decodeMono, analyzeBeats, isDownbeat, beatMarks, MEL, melSpect, beatsFromLogits, fillGrid, halfTempo, doubleTempo } from './beats.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- custom transitions ----------
+async function mediaPanelTests({ log, join }) {
+  const { undo, stashProject, restoreStash } = await import('./state.js');
+  const stash = stashProject();
+  const ask = window.confirm;
+  try {
+    const cv = document.createElement('canvas'); cv.width = 64; cv.height = 64;
+    for (const [n, col] of [['old.png', '#c00'], ['new.png', '#00c']]) {
+      cv.getContext('2d').fillStyle = col; cv.getContext('2d').fillRect(0, 0, 64, 64);
+      await window.api.selftestSave(n, new Uint8Array(await (await fetch(cv.toDataURL())).arrayBuffer()));
+    }
+    loadProjectData(newProject({ name: 'Media', aspect: '1:1', fps: 30, bg: '#000000' }), join('media.mixtape'));
+    const [older] = await importPaths([join('old.png')]);
+    await importPaths([join('new.png')]);
+    addMediaClip(older, 0); commit();
+    showTab('media', 'All'); await sleep(400);
+    const names = () => [...document.querySelectorAll('#lib-content .media-card .mname')].map((x) => x.textContent);
+    log('media panel lists the newest import first', names().join() === 'new.png,old.png', { names: names() });
+    const del = () => [...document.querySelectorAll('#lib-content .media-card')].find((x) => x.textContent.includes('old.png')).querySelector('.mdel').click();
+    window.confirm = () => false; del(); await sleep(200);
+    const kept = state.project.media.length === 2 && allClips().length === 1;
+    window.confirm = () => true; del(); await sleep(400);
+    log('deleting used media asks first, then removes it and its layers', kept && names().join() === 'new.png' && !allClips().length, { kept, names: names() });
+    undo(); await sleep(400);
+    log('undo brings deleted media and its layer back', state.project.media.length === 2 && allClips().length === 1, {});
+  } finally {
+    window.confirm = ask;
+    restoreStash(stash);
+  }
+}
+
+async function lookTests({ log, join }) {
+  const L = await import('./looks.js');
+  const { undo, stashProject, restoreStash, walkClips } = await import('./state.js');
+  const { newEffect } = await import('./ops.js');
+  const stash = stashProject();
+  const click = (label) => { const b = [...document.querySelectorAll('#modal-root button, #trans-bar button, #lib-content button')].find((x) => x.textContent.trim() === label); if (b) b.click(); return !!b; };
+  const until = async (fn, ms = 30000) => { const t0 = Date.now(); while (!(await fn()) && Date.now() - t0 < ms) await sleep(100); return !!(await fn()); };
+  const made = [];
+  try {
+    const cv = document.createElement('canvas'); cv.width = 64; cv.height = 64;
+    cv.getContext('2d').fillStyle = '#c0c0c0'; cv.getContext('2d').fillRect(0, 0, 64, 64);
+    await window.api.selftestSave('look.png', new Uint8Array(await (await fetch(cv.toDataURL())).arrayBuffer()));
+    loadProjectData(newProject({ name: 'Looks', aspect: '1:1', fps: 30, bg: '#000000' }), join('looks.mixtape'));
+    const [pic] = await importPaths([join('look.png')]);
+    const a = addMediaClip(pic, 0); a.duration = 2; commit();
+    const snap = () => JSON.stringify([state.project.tracks, state.project.media]);
+    const before = snap();
+    for (const kind of ['cc', 'aura', 'shake']) {
+      showTab(kind); await sleep(400);
+      click(`New ${L.LOOKS[kind]}`);
+      await until(() => document.querySelector('#modal-root input'), 5000);
+      const suggested = document.querySelector('#modal-root input').value;
+      click('Create');
+      await until(() => state.draft && document.getElementById('trans-bar'), 10000);
+      let target = null; walkClips((c) => { if (c.lookTarget) target = c; });
+      target.effects.push(newEffect('shadow')); commit();
+      await sleep(1200); await window.api.selftestShot(`look-${kind}`);
+      click(`Save ${L.LOOKS[kind]}`);
+      await until(() => !state.draft, 20000);
+      const p = (await L.listLooks(kind)).find((x) => x.name === suggested);
+      if (p) made.push(p);
+      log(`${kind}: a look saves under a numbered name and leaves the project alone`, !!p && new RegExp(`^${L.LOOKS[kind]} \\d+$`).test(suggested) && p.effects.length === 1 && snap() === before, { suggested });
+    }
+    select(a.id);
+    await L.applyLook(made[0]);
+    const adj = allClips().find((c) => c.kind === 'adjustment');
+    log('cc goes on an adjustment layer over the selected layer', !!adj && adj.start === 0 && adj.duration === 2 && adj.name === made[0].name && adj.effects.length === 1 && findClip(adj.id).ti < findClip(a.id).ti, {});
+    undo();
+    L.auraAround.set('frame'); select(a.id);
+    await L.applyLook(made[1]);
+    log('aura goes on the selected layer', findClip(a.id).clip.effects.length === 1, {});
+    undo();
+    const fxs = () => [newEffect('shadow')];
+    select(a.id);
+    await L.applyLook({ kind: 'aura', name: 'behind', behind: true, effects: fxs() });
+    const under = allClips().find((c) => c.name === 'behind');
+    log('a pack aura goes on a copy behind the layer', !!under && findClip(under.id).ti > findClip(a.id).ti && under.effects.length === 1 && !findClip(a.id).clip.effects.length, {});
+    undo();
+    select(a.id);
+    await L.applyLook({ kind: 'cc', name: 'two', layers: [{ effects: fxs() }, { effects: fxs(), blend: 'screen', opacity: 30 }] });
+    const adjs = allClips().filter((c) => c.name === 'two');
+    const upper = adjs.find((c) => c.blend === 'screen');
+    log('a layered cc adds its layers in order', adjs.length === 2 && !!upper && upper.transform.opacity.v === 30 && findClip(upper.id).ti < findClip(adjs.find((c) => c !== upper).id).ti, {});
+    undo();
+    select(a.id);
+    const keyed = newEffect('am_oscillate'); keyed.params.mag = { v: 0, k: [{ t: 0, v: 0 }, { t: 0.5, v: 40 }] };
+    await L.applyLook({ kind: 'shake', name: 'keyed', duration: 0.5, effects: [keyed] });
+    const got = findClip(a.id).clip.effects.find((e) => e.type === 'am_oscillate');
+    log('a shake is stretched to the length of its layer', !!got && got.params.mag.k[1].t === 2 && keyed.params.mag.k[1].t === 0.5, {});
+    showTab('aura'); await sleep(400);
+    log('the aura tab lists saved auras', [...document.querySelectorAll('#lib-content .tname')].some((x) => x.textContent === made[1].name), {});
+  } finally {
+    for (const p of made) await window.api.deletePreset(p.id);
+    restoreStash(stash);
+  }
+}
+
+async function transitionTests({ log, join }) {
+  const T = await import('./transitions.js');
+  const UI = await import('./transui.js');
+  const { undo, stashProject, restoreStash } = await import('./state.js');
+  const stash = stashProject(); // the checks after this one carry on with their own project
+  const click = (label) => { const b = [...document.querySelectorAll('#modal-root button, #trans-bar button')].find((x) => x.textContent.trim() === label); if (b) b.click(); return !!b; };
+  const until = async (fn, ms = 60000) => { const t0 = Date.now(); while (!(await fn()) && Date.now() - t0 < ms) await sleep(100); return !!(await fn()); };
+  // a drawn figure on white, so the cut-out model has a clear subject
+  const cv = document.createElement('canvas'); cv.width = 1080; cv.height = 1080;
+  const g = cv.getContext('2d'); g.fillStyle = '#ffffff'; g.fillRect(0, 0, 1080, 1080); g.fillStyle = '#202020'; // content colour
+  g.beginPath(); g.arc(540, 420, 190, 0, Math.PI * 2); g.fill(); g.beginPath(); g.ellipse(540, 1080, 360, 420, 0, Math.PI, 0); g.fill();
+  await window.api.selftestSave('trans-figure.png', new Uint8Array(await (await fetch(cv.toDataURL('image/png'))).arrayBuffer()));
+  loadProjectData(newProject({ name: 'Trans', aspect: '1:1', fps: 30, bg: '#000000' }), join('trans.mixtape'));
+  const [pic] = await importPaths([join('trans-figure.png')]);
+  const a = addMediaClip(pic, 0); a.duration = 2;
+  const b = addMediaClip(pic, 2); b.duration = 2; commit();
+  const saved = [];
+  const snap = () => JSON.stringify([state.project.tracks, state.project.media]);
+  const before = snap();
+  for (const kind of ['intro', 'outro', 'cut']) {
+    await UI.newTransition(kind);
+    click('Create');
+    await until(() => state.draft && state.project.tracks.some((t) => t.clips.some((c) => c.slot)), 10000);
+    const drafted = state.filePath === null && !!document.getElementById('trans-bar');
+    if (kind === 'intro') await window.api.selftestShot('transitions-editor');
+    click('Save transition');
+    await until(() => !state.draft, 20000);
+    const p = (await T.listTransitions()).find((x) => x.kind === kind && /^Transition \d+$/.test(x.name));
+    if (p) saved.push(p);
+    log(`transition editor: ${kind} saves and returns to the project untouched`, drafted && !!p && Math.abs(p.duration - 1.25) < 1e-6 && snap() === before, { duration: p && p.duration });
+  }
+  try {
+    const [intro, outro, cut] = saved;
+    const clip = (id) => findClip(id).clip;
+    // Insert: the block goes before the chosen layer, which moves later; its pictures are filled in
+    let grp = await T.applyTransition(intro, { b: b.id, timing: 'insert' });
+    const inner = () => grp.tracks.flatMap((t) => t.clips);
+    const slot = () => inner().find((c) => c.slot);
+    log('intro inserted before the chosen layer', !!grp && Math.abs(grp.start - 2) < 1e-6 && Math.abs(clip(b.id).start - 3.25) < 1e-6 && clip(a.id).start === 0, { start: grp && grp.start, b: clip(b.id).start });
+    const cutMedia = slot() && media(slot().mediaId); const frameMedia = slot() && media(slot().slot.frame);
+    log('the subject slot holds a cut-out of the chosen layer', !!cutMedia && !!frameMedia && /cutout/.test(cutMedia.path) && /frame/.test(frameMedia.path), { path: cutMedia && cutMedia.path });
+    const rgba = async (path) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.src = mediaUrlOf(path); await i.decode(); const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d'); x.drawImage(i, 0, 0); return { w: i.width, at: (u, v) => [...x.getImageData(Math.round(u * (i.width - 1)), Math.round(v * (i.height - 1)), 1, 1).data] }; };
+    const px = await rgba(cutMedia.path);
+    log('the cut-out keeps the figure and drops the white background', px.at(0.5, 0.39)[3] > 200 && px.at(0.05, 0.05)[3] < 40, { figure: px.at(0.5, 0.39), corner: px.at(0.05, 0.05) });
+    await window.api.selftestShot('transitions-applied');
+    log('the placeholder pictures stay out of the project', !state.project.media.some((m) => m.id.startsWith('sample-')), {});
+    select(grp.id);
+    await until(() => document.querySelector('.insp-tab[data-tab="speed"]'), 5000);
+    document.querySelector('.insp-tab[data-tab="speed"]')?.click();
+    const chip = () => [...document.querySelectorAll('button.chip')].find((x) => x.textContent === '2x');
+    await until(chip, 5000);
+    const s0 = slot().start; const d0 = slot().duration;
+    if (chip()) chip().click();
+    grp = clip(grp.id);
+    log('speed 2x halves a group, re-times its layers and pulls the next layer in', Math.abs(grp.duration - 0.625) < 1e-6 && Math.abs(clip(b.id).start - 2.625) < 1e-6 && Math.abs(slot().start - s0 / 2) < 1e-6 && Math.abs(slot().duration - d0 / 2) < 1e-6 && slot().speed === 2, { dur: grp.duration, b: clip(b.id).start });
+    undo();
+    // dragging the group's right end with the Speed tab open: slower, and the next layer stays clear of it
+    const h = document.querySelector(`.clip[data-clip="${grp.id}"] .trim.r`);
+    const at = (type, x) => (type === 'pointerdown' ? h : window).dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: 0 }));
+    if (h) { at('pointerdown', 500); at('pointermove', 500 + 1.25 * state.zoom); at('pointerup', 500 + 1.25 * state.zoom); }
+    grp = clip(grp.id);
+    log('dragging a group end changes its speed and pushes the next layer', grp.duration > 2 && slot().speed < 1 && Math.abs(clip(b.id).start - (grp.start + grp.duration)) < 1e-6, { cls: h && h.className, dur: grp.duration, b: clip(b.id).start });
+    undo();
+    undo();
+    log('one undo removes an applied transition', Math.abs(findClip(b.id).clip.start - 2) < 1e-6 && !allClips().some((c) => c.kind === 'group'), {});
+    // two Cover blocks on one overlay track: slowing the first leaves the second on its cut
+    const one = await T.applyTransition(intro, { b: a.id, timing: 'insert' });
+    const two = await T.applyTransition(intro, { b: a.id, timing: 'cover', duration: 0.5 });
+    const three = await T.applyTransition(intro, { b: b.id, timing: 'cover', duration: 0.5 });
+    const cov = two && three && findClip(two.id).track === findClip(three.id).track;
+    select(two.id);
+    await until(() => document.querySelector('.insp-tab[data-tab="speed"]'), 5000);
+    document.querySelector('.insp-tab[data-tab="speed"]')?.click();
+    const at3 = clip(three.id).start;
+    [...document.querySelectorAll('button.chip')].find((x) => x.textContent === '0.5x')?.click();
+    log('slowing a block leaves a separate later block where it is', cov && clip(two.id).duration === 1 && clip(three.id).start === at3 && !!one, { at: at3, now: clip(three.id).start, cov });
+    for (let i = 0; i < 4; i++) undo();
+    // Cover: nothing moves, it ends where the layer starts, on a track above
+    grp = await T.applyTransition(intro, { b: b.id, timing: 'cover', duration: 0.5 });
+    log('cover sits above and ends where the layer starts', Math.abs(grp.start - 1.5) < 1e-6 && clip(b.id).start === 2 && findClip(grp.id).ti < findClip(b.id).ti && Math.abs(slot().start - 0.22) < 1e-6 && Math.abs(slot().duration - 0.28) < 1e-6, { start: grp.start, slot: slot() && [slot().start, slot().duration] });
+    undo();
+    grp = await T.applyTransition(outro, { a: a.id, timing: 'insert' });
+    log('outro inserted after the chosen layer', Math.abs(grp.start - 2) < 1e-6 && Math.abs(clip(b.id).start - 3.25) < 1e-6, { start: grp.start });
+    undo();
+    grp = await T.applyTransition(cut, { a: a.id, b: b.id, timing: 'insert' });
+    log('cut goes between the two layers', Math.abs(grp.start - 2) < 1e-6 && Math.abs(findClip(b.id).clip.start - 3.25) < 1e-6, { start: grp.start });
+    undo();
+    // video: the frame picture has the footage in it
+    const [vid] = await importPaths([join('test.mp4')]);
+    const v = addMediaClip(vid, 6); v.duration = 2; commit();
+    grp = await T.applyTransition(intro, { b: v.id, timing: 'insert' });
+    const shot = grp && slot() && media(slot().slot.frame);
+    const mid = shot ? (await rgba(shot.path)).at(0.3, 0.5) : null;
+    log('a video layer gives its first frame', !!mid && mid[3] > 200 && mid[0] + mid[1] + mid[2] > 30, { mid });
+    undo(); removeClip(v.id); commit();
+    // a 1:1 preset on a wider canvas: positions scale with the canvas
+    const moved = JSON.parse(JSON.stringify(intro));
+    moved.pack.rows[0].clips[0].transform.y = { v: 0, k: [{ t: 0, v: 540, e: 'linear' }, { t: 0.5, v: 0, e: 'linear' }] };
+    const wide = state.project.width; state.project.width = wide * 2;
+    grp = await T.applyTransition(moved, { b: b.id, timing: 'cover', duration: 2.5 });
+    const y = grp.tracks.flatMap((t) => t.clips).find((c) => c.slot).transform.y.k;
+    log('keyframes scale with duration and keep their height on a wider canvas', y[0].v === 540 && Math.abs(y[1].t - 1) < 1e-6, { y });
+    state.project.width = wide; undo();
+    // the picker: the selected layer is preselected, and a click on another one changes it
+    select(b.id);
+    UI.openPicker(intro);
+    const blocks = [...document.querySelectorAll('.trans-clip')];
+    await until(() => document.querySelector('.trans-shot canvas'), 10000);
+    await window.api.selftestShot('transitions-picker');
+    const onAt = () => [...document.querySelectorAll('.trans-clip')].findIndex((x) => x.classList.contains('on'));
+    const first = onAt(); document.querySelectorAll('.trans-clip')[0].click(); const second = onAt();
+    log('layer picker shows the timeline and takes the clicked layer', blocks.length === 2 && first === 1 && second === 0, { blocks: blocks.length, first, second });
+    click('Cancel');
+    showTab('transitions', 'Intro'); await sleep(600);
+    log('transitions tab lists only your own transitions', document.querySelectorAll('#lib-content .tile').length === (await T.listTransitions()).filter((x) => x.kind === 'intro').length, {}); // the user's own presets are listed too
+    await window.api.selftestShot('transitions-tab');
+  } finally {
+    for (const p of saved) await deletePreset(p.id);
+    restoreStash(stash);
+  }
+}
 
 // ---------- v0.9 (redesign) ----------
 async function v9Tests(ctx) {
@@ -51,16 +271,21 @@ async function themeTests({ log }) {
   const T = await import('./theme.js').catch((e) => ({ err: e }));
   log('theme: module present', !T.err && typeof T.tok === 'function', { err: T.err && String(T.err) });
   if (T.err) return;
-  const css = await (await fetch('styles.css')).text();
-  const bad = colourOffenders(css, { css: true });
-  log('theme: no raw colours in styles.css outside the theme blocks', bad.length === 0, { count: bad.length, first: bad.slice(0, 12) });
+  for (const file of ['styles.css', 'workspaces.css', 'appearance.css']) {
+    const bad = colourOffenders(await (await fetch(file)).text(), { css: true });
+    log(`theme: no raw colours in ${file} outside the theme blocks`, bad.length === 0, { count: bad.length, first: bad.slice(0, 12) });
+  }
   const before = T.themePref();
   let fired = 0; let counting = true; const off = on('theme', () => { if (counting) fired++; });
   T.setThemePref('light');
   const light = { bg: T.tok('--bg').toLowerCase(), eff: T.effectiveTheme(), attr: document.documentElement.dataset.theme };
   T.setThemePref('dark');
   const dark = { bg: T.tok('--bg').toLowerCase(), accent: T.tok('--accent').toLowerCase() };
-  log('theme: light and dark tokens', light.bg === '#f4f5f6' && light.eff === 'light' && light.attr === 'light' && dark.bg === '#08090a' && dark.accent === '#22c3a6', { light, dark });
+  const tokens = /^(#[0-9a-f]{6})$/;
+  log('theme: light and dark tokens', light.eff === 'light' && light.attr === 'light' && light.bg !== dark.bg &&
+    [light.bg, dark.bg, dark.accent].every(v => tokens.test(v)) &&
+    (T.appearancePref('palette') !== 'studio' || (light.bg === '#f4f5f6' && dark.bg === '#08090a')) &&
+    (T.appearancePref('highlight') !== 'studio' || dark.accent === '#22c3a6'), { light, dark });
   counting = false;
   log('theme: one event per change', fired === 2, { fired });
   const order = [];
@@ -282,11 +507,12 @@ async function rulerTests({ log }) {
   log('ruler: linked pair keeps the ratio', !!got && got[0] === 200 && got[1] === 100, { got });
 }
 
-// Layout A: icon rail + collapsible drawer, preview over the timeline, full-height inspector; global search.
+// Library rail, collapsible drawer, workspace placement and global search.
 async function layoutTests({ log }) {
   const rail = document.getElementById('rail');
   const drawer = document.getElementById('drawer');
-  log('layout: rail with search + 12 tabs (Animate shows in every project)', !!rail && [...rail.querySelectorAll('button')].filter((b) => !b.hidden).length === 13, { buttons: rail && [...rail.querySelectorAll('button')].filter((b) => !b.hidden).length });
+  const tabs = [...document.querySelectorAll('#rail .lib-tab:not([hidden])')].map(b => b.dataset.tab);
+  log('layout: search and all installed library tabs', !!rail?.querySelector('#search-btn') && libraryTabs().every(id => tabs.includes(id)), { tabs });
   if (!rail || !drawer) return;
   showTab('media'); await sleep(80);
   const stageW0 = document.getElementById('stage').getBoundingClientRect().width;
@@ -295,10 +521,30 @@ async function layoutTests({ log }) {
   const collapsed = drawer.classList.contains('hidden');
   rail.querySelector('[data-tab="media"]').click(); await sleep(120);
   log('layout: clicking the active tab collapses the drawer', collapsed && stageW1 > stageW0 && !drawer.classList.contains('hidden'), { stageW0, stageW1, collapsed });
-  // the inspector runs the full height, beside the timeline
-  const ins = document.getElementById('inspector').getBoundingClientRect();
-  const tl = document.getElementById('timeline').getBoundingClientRect();
-  log('layout: inspector is full height, timeline beside it', ins.left >= tl.right - 1 && ins.bottom >= tl.bottom - 2 && ins.top <= document.getElementById('stage').getBoundingClientRect().top, { ins: [ins.left, ins.top, ins.bottom], tl: [tl.right, tl.bottom] });
+  const T = await import('./theme.js');
+  const original = T.lookPref();
+  const savedLook = localStorage.getItem('mixtape.ui.look');
+  const otherPrefs = () => ['palette', 'highlight', 'typeface'].map(T.appearancePref).join('/');
+  const before = otherPrefs();
+  const box = id => document.getElementById(id).getBoundingClientRect();
+  try {
+    for (const id of new Set([original, 'splice', 'folio', 'rewind', 'mirror', 'vault'])) {
+      T.setLookPref(id);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const ins = box('inspector'); const tl = box('timeline'); const stage = box('stage');
+      const fits = {
+        splice: tl.width === box('shell').width && ins.bottom <= tl.top && box('rail').bottom <= stage.top,
+        rewind: tl.bottom <= stage.top && box('rail').top >= stage.bottom,
+        mirror: ins.right <= tl.left && stage.right <= box('drawer').left,
+        vault: box('drawer').bottom >= tl.bottom - 1 && box('drawer').right <= tl.left && ins.bottom <= tl.top,
+      }[id] ?? (ins.left >= tl.right - 1 && ins.bottom >= tl.bottom - 2 && ins.top <= stage.top);
+      log(`layout: ${id} keeps color, highlights and font`, otherPrefs() === before);
+      log(`layout: ${id} panel placement`, fits && stage.width > 200 && stage.height > 0, { ins: [ins.left, ins.top, ins.bottom], tl: [tl.right, tl.bottom] });
+    }
+  } finally {
+    T.setLookPref(original);
+    if (savedLook === null) localStorage.removeItem('mixtape.ui.look');
+  }
   // a small window still fits
   if (window.api.selftestResize) {
     await window.api.selftestResize(1280, 720); await sleep(400);
@@ -310,7 +556,6 @@ async function layoutTests({ log }) {
     await window.api.selftestResize(1600, 960); await sleep(300);
   } else log('layout: fits a 1280x720 window', false, { error: 'no selftestResize' });
   log('layout: theme button in the top bar', !!document.querySelector('.topbar #theme-btn'), {});
-  const T = await import('./theme.js');
   const was = T.themePref();
   for (const th of ['dark', 'light']) { T.setThemePref(th); await sleep(400); await window.api.selftestShot(`editor-${th}.png`); }
   T.setThemePref(was);
@@ -326,7 +571,7 @@ async function layoutTests({ log }) {
   if (hits[0]) hits[0].apply();
   log('search: "osc" finds an effect and applies it', !!hits[0] && /osc/i.test(hits[0].label) && solid.effects.length === n0 + 1, { first: hits.slice(0, 3).map((h) => `${h.kind}:${h.label}`), effects: solid.effects.length });
   const kinds = new Set(S.searchItems('a').map((h) => h.kind));
-  log('search: covers effects, transitions, filters and adjust', ['effect', 'transition', 'filter'].every((k) => kinds.has(k)), { kinds: [...kinds] });
+  log('search: covers effects, filters and adjust', ['effect', 'filter'].every((k) => kinds.has(k)), { kinds: [...kinds] });
   removeClip(solid.id); commit();
 }
 
@@ -1591,16 +1836,6 @@ async function reviewFixTests({ log, join, W, H, px }) {
     const r0 = K.srcRate(vc, 0.05); const rMid = K.srcRate(vc, vc.duration * 0.44); const span1 = K.srcRange(vc);
     log('speed ramp "Velocity hit" speeds up into the hit and keeps the same video', rMid > r0 * 2 && Math.abs(span1[0] - span0[0]) < 1e-3 && Math.abs(span1[1] - span0[1]) < 1e-3, { r0, rMid, span0, span1 });
     vc.remap.k = []; commit();
-    // transition between clips: two pictures end to start
-    const p1 = addMediaClip(mi, 10); p1.start = 10; p1.duration = 2;
-    const p2 = addMediaClip(mi, 12); made.push(p1, p2);
-    const tr = findClip(p1.id).track; if (findClip(p2.id).track !== tr) { const t2 = findClip(p2.id).track; t2.clips.splice(t2.clips.indexOf(p2), 1); p2.start = 12; p2.duration = 2; tr.clips.push(p2); }
-    commit();
-    const CT = await import('./cuttrans.js');
-    select(p1.id);
-    const ok = CT.addCutTransition('dissolve', 0.5);
-    const q1 = findClip(p1.id); const q2 = findClip(p2.id);
-    log('transition between two clips overlaps them with paired animations', ok && q2.track !== q1.track && Math.abs(q2.clip.start - 11.5) < 1e-6 && q2.clip.animIn.type === 'fade' && Math.abs(q1.clip.start + q1.clip.duration - 12) < 1e-6, { start: q2.clip.start, inType: q2.clip.animIn.type });
     // pen mask cuts the layer to the drawn triangle
     const M = await import('./masks.js');
     const pc = findClip(fa.id).clip; pc.effects = []; pc.transform.scale.k = [];
@@ -2092,6 +2327,18 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
       await v9Tests({ log, join, saveCanvas });
       throw new Error('only=v9: stopping after the v0.9 checks');
     }
+    if (opts.only === 'media') {
+      await mediaPanelTests({ log, join });
+      throw new Error('only=media: stopping after the media panel checks');
+    }
+    if (opts.only === 'looks') {
+      await lookTests({ log, join });
+      throw new Error('only=looks: stopping after the look checks');
+    }
+    if (opts.only === 'transitions') {
+      await transitionTests({ log, join });
+      throw new Error('only=transitions: stopping after the transition checks');
+    }
     if (opts.only === 'branches') {
       await branchTests({ log, join });
       throw new Error('only=branches: stopping after the manga and 3D checks');
@@ -2297,6 +2544,9 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
     await saveFrameTests({ log });
     await strayParentTests({ log });
     await shatterTests({ log, join, W, H, px, saveCanvas });
+    await mediaPanelTests({ log, join });
+    await lookTests({ log, join });
+    await transitionTests({ log, join });
     await v9Tests({ log, join, saveCanvas });
 
     // UI screenshots

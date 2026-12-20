@@ -124,7 +124,11 @@ function updateInfo() {
   const P = state.project;
   if (!P) return;
   const r = canvas.width ? `${canvas.width}×${canvas.height}` : '';
-  document.getElementById('preview-info').textContent = `${P.width}×${P.height} · ${P.fps} fps · preview ${r}`;
+  const info = document.getElementById('preview-info');
+  const format = `${P.width}×${P.height} · ${P.fps} fps`;
+  info.textContent = `${format} · preview ${r}`;
+  info.dataset.format = format;
+  document.getElementById('quality').title = `Preview quality · ${info.textContent}`;
 }
 
 // project px -> stage px
