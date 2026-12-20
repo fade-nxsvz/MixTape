@@ -123,6 +123,16 @@ async function lookTests({ log, join }) {
     log('a shake is stretched to the length of its layer', !!got && got.params.mag.k[1].t === 2 && keyed.params.mag.k[1].t === 0.5, {});
     showTab('aura'); await sleep(400);
     log('the aura tab lists saved auras', [...document.querySelectorAll('#lib-content .tname')].some((x) => x.textContent === made[1].name), {});
+    showTab('shake'); await sleep(400);
+    const mid = snap();
+    const tile = [...document.querySelectorAll('#lib-content .tile')].find((t) => t.querySelector('.tname').textContent === made[2].name);
+    tile.querySelector('button[title="Edit"]').click();
+    await until(() => state.draft && document.getElementById('trans-bar'), 10000);
+    let held = null; walkClips((c) => { if (c.lookTarget) held = c; });
+    const opened = !!document.getElementById('trans-bar') && state.project.width > 0 && state.project.fps > 0 && !!held && held.effects.length === 1;
+    click('Cancel');
+    await until(() => !state.draft, 5000);
+    log('editing a saved shake opens it on a canvas with its effects and a way out', opened && !state.draft && snap() === mid, { width: state.project.width });
   } finally {
     for (const p of made) await window.api.deletePreset(p.id);
     restoreStash(stash);

@@ -226,7 +226,8 @@ async function openDraft(info) {
   pause();
   await saveProject();
   const main = state.project;
-  const size = info.preset ? info.preset.project : { width: main.width, height: main.height, fps: main.fps };
+  // looks keep no canvas size of their own: they use the open project's
+  const size = (info.preset && info.preset.project) || { width: main.width, height: main.height, fps: main.fps };
   const stash = stashProject();
   state.draft = { ...info, stash };
   const project = { version: 1, name: info.name, aspect: main.aspect, ...size, bg: '#000000', media: [], tracks: [], created: Date.now() };
@@ -235,15 +236,22 @@ async function openDraft(info) {
     project.tracks = info.preset.pack.rows.map((r) => ({ ...newTrack(r.type), clips: deepClone(r.clips) }));
   }
   loadProjectData(project, null);
-  if (LOOKS[info.kind]) {
-    const { target, tracks } = await lookTracks(info);
-    state.project.tracks = tracks;
-    commit();
-    select(target.id);
-  } else if (!info.preset) {
-    const back = makeClip('solid', { name: 'Backdrop', start: 0, duration: 1.25, extra: { color: BACKDROP, backdrop: true } });
-    state.project.tracks = [{ ...newTrack('visual'), clips: [await slotClip(info.kind === 'outro' ? 'A' : 'B', 'subject', 0.55, 0.7)] }, { ...newTrack('visual', true), clips: [back] }];
-    commit();
+  try {
+    if (LOOKS[info.kind]) {
+      const { target, tracks } = await lookTracks(info);
+      state.project.tracks = tracks;
+      commit();
+      select(target.id);
+    } else if (!info.preset) {
+      const back = makeClip('solid', { name: 'Backdrop', start: 0, duration: 1.25, extra: { color: BACKDROP, backdrop: true } });
+      state.project.tracks = [{ ...newTrack('visual'), clips: [await slotClip(info.kind === 'outro' ? 'A' : 'B', 'subject', 0.55, 0.7)] }, { ...newTrack('visual', true), clips: [back] }];
+      commit();
+    }
+  } catch (e) {
+    // never leave the user in a half-built draft with no bar to get out
+    closeDraft();
+    toast(`Could not open it: ${e.message || e}`, 'error', 8000);
+    return;
   }
   seek(0);
   drawBar();
