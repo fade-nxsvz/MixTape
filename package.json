@@ -1,7 +1,7 @@
 {
   "name": "mixtape",
   "productName": "MixTape",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Desktop motion-graphics video editor",
   "main": "main.js",
   "scripts": {
@@ -41,11 +41,11 @@
       "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**",
       "!node_modules/onnxruntime-node/bin/napi-v6/linux/**",
       "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**",
-    "!node_modules/three/src/**",
-    "!node_modules/three/build/three.webgpu*.js",
-    "!node_modules/three/build/three.tsl.js",
-    "!node_modules/three/build/three.cjs",
-    "!node_modules/three/examples/jsm/{webxr,inspector,offscreen,physics,transpiler,tsl,capabilities,csm,nodes}/**"
+      "!node_modules/three/src/**",
+      "!node_modules/three/build/three.webgpu*.js",
+      "!node_modules/three/build/three.tsl.js",
+      "!node_modules/three/build/three.cjs",
+      "!node_modules/three/examples/jsm/{webxr,inspector,offscreen,physics,transpiler,tsl,capabilities,csm,nodes}/**"
     ],
     "asar": true,
     "asarUnpack": [
@@ -55,7 +55,12 @@
       {
         "from": "vendor/ffmpeg",
         "to": "ffmpeg",
-        "filter": ["ffmpeg.exe", "ffprobe.exe", "LICENSE", "README.txt"]
+        "filter": [
+          "ffmpeg.exe",
+          "ffprobe.exe",
+          "LICENSE",
+          "README.txt"
+        ]
       },
       {
         "from": "LICENSE",
