@@ -212,11 +212,12 @@ void main(){
     // Like Pinch/Bulge, but the warp eases in from the edge of the radius and is flat at the centre (a lens, not a point).
     // Each pixel samples from r * (1 - a (1 - k^2)^2): zoom (1 - a) at the centre, none at the edge, no kink at either.
     id: 'wide_angle', name: 'Wide Angle', cat: D,
-    params: [F('strength', 'Strength', 50, -100, 100), PX('radius', 'Radius', 700, 1, 4000), PT('center', 'Center')],
+    // negative strength samples past the frame: Edges fills that instead of leaving gaps
+    params: [F('strength', 'Strength', 50, -100, 100), PX('radius', 'Radius', 700, 1, 4000), PT('center', 'Center'), EDGES(2)],
     frag: `void main(){
   vec2 c = p_center * u_res; vec2 p = v_uv * u_res - c; float r = length(p); float R = max(p_radius, 1.);
   if (r < R) { float k = r / R; float w = 1. - k * k; p *= 1. - clamp(p_strength / 100., -1., 1.) * .85 * w * w; }
-  fragColor = TB((p + c) / u_res);
+  fragColor = EDGE((p + c) / u_res, p_edges);
 }`,
   },
 ];

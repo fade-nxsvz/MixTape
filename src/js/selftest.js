@@ -1325,6 +1325,16 @@ async function v5Tests({ log, join, W, H, px, gl, saveCanvas }) {
       if (d > R + 2) outside += diff; else if (d < R * 0.8) inside += diff;
     }
     log('wide angle warps inside its radius only', inside > 50000 && outside === 0 && e3 === 0, { inside, outside });
+    // negative strength samples past the frame edge: Mirror (the default) fills it, Transparent leaves gaps
+    P.bg = 'transparent';
+    const edgeAlpha = () => { render(true); return [at(W >> 1, 0), at(W >> 1, H - 1), at(0, H >> 1), at(W - 1, H >> 1)].map((p) => p[3]); };
+    gc.effects = [newEffect('wide_angle', { strength: -100, radius: 2000 })];
+    const mirrored = edgeAlpha();
+    await saveCanvas('wide-angle-negative.png', await pngOf(px, W, H, 'Wide Angle -100, Mirror edges'));
+    gc.effects = [newEffect('wide_angle', { strength: -100, radius: 2000, edges: 0 })];
+    const gaps = edgeAlpha();
+    log('negative wide angle leaves no gaps at the frame edge', mirrored.every((a) => a > 250) && gaps.some((a) => a < 5), { mirrored, gaps });
+    P.bg = '#000000';
     gc.effects = []; gc.hidden = true;
 
     // 3. background: transparent, its checkerboard preview, colours
