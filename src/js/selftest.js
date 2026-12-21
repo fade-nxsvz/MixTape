@@ -1333,7 +1333,10 @@ async function v5Tests({ log, join, W, H, px, gl, saveCanvas }) {
     await saveCanvas('wide-angle-negative.png', await pngOf(px, W, H, 'Wide Angle -100, Mirror edges'));
     gc.effects = [newEffect('wide_angle', { strength: -100, radius: 2000, edges: 0 })];
     const gaps = edgeAlpha();
+    gc.effects = [newEffect('wide_angle', { strength: -100, radius: 2000, edges: 0, crop: 2 })];
+    const cropped = edgeAlpha();
     log('negative wide angle leaves no gaps at the frame edge', mirrored.every((a) => a > 250) && gaps.some((a) => a < 5), { mirrored, gaps });
+    log('wide angle crop zooms the gaps out of the frame', cropped.every((a) => a > 250), { cropped, size: [P.width, P.height] });
     P.bg = '#000000';
     gc.effects = []; gc.hidden = true;
 
