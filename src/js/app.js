@@ -1,5 +1,6 @@
 // Boot: wires the panels together, menus, keyboard shortcuts, drag & drop, autosave thumbnails, self-test.
-import { state, on, emit, commit, undo, redo, saveProject, projectDuration, selectedClip } from './state.js';
+import { state, on, emit, commit, undo, redo, saveProject, saveProjectClosing, projectDuration, selectedClip, ctxTracks, walkClips } from './state.js';
+import { lutsReady } from './luts.js';
 import { el, icon, toast, debounce } from './util.js';
 import { initPlayer, toggle, seek, stepFrames, pause, layoutCanvas, requestRender } from './player.js';
 import { initPreview } from './preview.js';
@@ -15,7 +16,7 @@ import { initUpdates, checkForUpdates } from './updates.js';
 import { runSelfTest } from './selftest.js';
 import { copySelection, pasteClips, openPasteAttributes } from './clipboard.js';
 import { groupSelection, ungroupSelection } from './clipmenu.js';
-import { exitGroup } from './state.js';
+import { exitGroup, setMark } from './state.js';
 import { initTheme, cycleTheme, themePref, themeLabel } from './theme.js';
 import { initLayout, setDrawerOpen, drawerOpen } from './layout.js';
 import { initSearch, openSearch } from './search.js';
@@ -50,7 +51,9 @@ async function updateThumb() {
     if (!cv.width) return;
     const t = document.createElement('canvas');
     t.width = 320; t.height = Math.round((320 * cv.height) / cv.width);
-    t.getContext('2d').drawImage(cv, 0, 0, t.width, t.height);
+    const g = t.getContext('2d', { willReadFrequently: true }); g.drawImage(cv, 0, 0, t.width, t.height);
+    // the playhead often stands on an empty spot at the end: a black picture doesn't replace a good one
+    if (state.project.thumb) { const d = g.getImageData(0, 0, t.width, t.height).data; let hi = 0; for (let i = 0; i < d.length; i += 64) hi = Math.max(hi, d[i], d[i + 1], d[i + 2]); if (hi < 12) return; }
     state.project.thumb = t.toDataURL('image/jpeg', 0.7);
   } catch { /* ignore */ }
 }
@@ -72,7 +75,7 @@ function buildMenu() {
   const drawLog = () => { logLabel.textContent = sessionLogOn() ? 'Turn session log off' : 'Turn session log on…'; };
   btn.addEventListener('click', drawLog); drawLog();
   menu.append(
-    item('New project', '', () => goHome().then(() => createProject('16:9'))),
+    item('New project', '', () => { const a = state.project && state.project.aspect; return goHome().then(() => createProject(a && a !== 'custom' ? a : '16:9')); }),
     item('Back to home', '', goHome),
     el('div', { class: 'sep' }),
     item('Import media…', 'import', () => importDialog()),
@@ -126,7 +129,18 @@ async function updateBadge() {
   else { b.textContent = 'ffmpeg missing'; b.className = 'badge bad'; b.title = 'Click to locate ffmpeg.exe'; b.onclick = async () => { await window.api.setFfmpeg(); updateBadge(); }; }
 }
 
+// A list opened with the mouse gives the keyboard back once it is closed (Up, Down and Enter still work it).
+let mouseSelect = null;
+const LIST_KEYS = ['arrowup', 'arrowdown', 'enter', 'escape', 'tab'];
 function keyboard() {
+  on('load', async () => { const bad = await lutsReady(walkClips); if (bad.length) toast(`${bad[0]} Choose the file again on the layer's Effects tab.`, 'warn', 9000); });
+  // pressing on the preview or the timeline ends typing in a field somewhere else. After the release: leaving a field
+  // saves it and redraws the timeline, which would swap away the keyframe under the pointer.
+  window.addEventListener('pointerdown', (e) => {
+    const on = (q) => e.target.closest && e.target.closest(q); mouseSelect = on('select');
+    const a = document.activeElement;
+    if (a && a.matches('input, textarea, select') && on('#preview, #timeline') && !on('input, textarea, select')) window.addEventListener('pointerup', () => setTimeout(() => { if (document.activeElement === a) a.blur(); }), { once: true, capture: true });
+  }, true);
   window.addEventListener('keydown', (e) => {
     if (!state.project || document.getElementById('editor').classList.contains('hidden')) return;
     const t = e.target;
@@ -137,7 +151,8 @@ function keyboard() {
     // Space, Q, W and the rest still work after touching the zoom slider or a volume slider.
     const typing = tag === 'textarea' || tag === 'select' || t.isContentEditable
       || (tag === 'input' && !['range', 'checkbox', 'radio', 'button', 'submit', 'color', 'file'].includes(type));
-    if (typing) { if (e.key === 'Escape') t.blur(); return; }
+    if (tag === 'select' && t === mouseSelect && !t.matches(':open') && !LIST_KEYS.includes(k)) t.blur();
+    else if (typing) { if (e.key === 'Escape') t.blur(); return; }
     if (document.querySelector('.modal-back')) return;
     if (['control', 'shift', 'alt', 'meta', 'tab'].includes(k)) return;
     const control = tag === 'input' || tag === 'button';
@@ -167,6 +182,7 @@ const ACTION_RUN = {
   split: () => splitSelected(),
   splitLeft: () => splitDelete('left'),
   splitRight: () => splitDelete('right'),
+  selectAll: () => { const ids = ctxTracks().filter((t) => !t.locked).flatMap((t) => t.clips.map((c) => c.id)); if (ids.length) { state.multi = ids.slice(0, -1); state.sel = ids[ids.length - 1]; emit('select', state.sel); } },
   delete: () => deleteSelected(),
   duplicate: () => duplicateSelected(),
   copy: () => { if (copySelection()) toast('Copied'); },
@@ -174,6 +190,7 @@ const ACTION_RUN = {
   pasteAttrs: () => openPasteAttributes(),
   copyKeys: () => import('./keyclip.js').then((m) => m.copyKeys()),
   pasteKeys: () => import('./keyclip.js').then((m) => m.pasteKeys()),
+  pasteKeysHere: () => import('./keyclip.js').then((m) => m.pasteKeys(true)),
   group: () => groupSelection(),
   ungroup: () => ungroupSelection(),
   undo: () => undo(),
@@ -181,6 +198,8 @@ const ACTION_RUN = {
   keyAll: () => toggleAllKeys(),
   beat: () => markBeat({ bar: false }),
   bar: () => markBeat({ bar: true }),
+  markIn: () => setMark('in'),
+  markOut: () => setMark('out'),
   deselect: () => { const { select } = window.__mt; if (state.sel || !state.ctx.length) select(null); else exitGroup(state.ctx.length - 1); },
   graph: () => import('./grapheditor.js').then((m) => m.toggleGraph()),
   snap: () => { state.snap = !state.snap; toast(`Snapping ${state.snap ? 'on' : 'off'}`); },
@@ -214,7 +233,11 @@ function dragDrop() {
   window.addEventListener('drop', async (e) => {
     e.preventDefault();
     depth = 0; ov.classList.add('hidden');
-    if (!state.project || !isFiles(e)) return;
+    if (!state.project) return;
+    // a tile from the Media panel dropped on the preview goes in at the playhead
+    const mid = e.dataTransfer.getData('application/x-mixtape-media');
+    if (mid && e.target.closest('#preview')) { const m = state.project.media.find((x) => x.id === mid); if (m) (await import('./media.js')).addMediaClip(m); return; }
+    if (!isFiles(e)) return;
     const all = [...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean);
     const packs = all.filter(isPackPath);
     const { isModelPath, importModelLayer } = await import('./models.js');
@@ -273,7 +296,7 @@ async function boot() {
   on('saved', () => { saveState.textContent = `Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`; });
   on('project', () => { saveState.textContent = 'Saving…'; });
   on('rendered', debounce(updateThumb, 4000));
-  window.addEventListener('beforeunload', () => { if (state.project) { saveProject(); } });
+  window.addEventListener('beforeunload', (e) => { if (!saveProjectClosing()) e.preventDefault(); });
 
   await initFonts();
   const params = new URLSearchParams(location.search);

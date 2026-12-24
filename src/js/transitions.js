@@ -1,15 +1,18 @@
 // Transitions the user builds: saved as presets (type 'transition'), applied to clips as one group.
-// Slot layers ({ slot: { from: 'A' | 'B', type: 'subject' | 'frame' } }) get pictures of the chosen clips.
+// Slot layers ({ slot: { from: 'A' | 'B', type: 'subject' | 'frame' } }) get the chosen clips: 'frame' slots play the clip
+// itself (live.js) unless still pictures are asked for, 'subject' slots always hold a cut-out picture.
 import { state, findClip, ctxTracks, commit, select, media, makeClip, newTrack, addTrack, walkClips, walkTimed, reIdClip, fits } from './state.js';
 import { renderer, requestRender, pause } from './player.js';
 import { scaleKeys, srcTime } from './keyframes.js';
 import { deepClone, toast, uid } from './util.js';
 import { listPresets } from './userpresets.js';
 import { autoCutout } from './cutout.js';
-import { planTiming } from './transplan.js';
+import { planTiming, takeOver } from './transplan.js';
+import { starters } from './starters.js';
 import * as SRC from './sources.js';
 
-export const listTransitions = async () => (await listPresets()).filter((p) => p.type === 'transition');
+// the user's own first, then the ready-made ones
+export const listTransitions = async () => [...(await listPresets()).filter((p) => p.type === 'transition'), ...starters('transition')];
 
 // ---------- pictures of a timeline ----------
 // Render `tracks` at time t to a canvas w x h, on transparency unless bg is given.
@@ -19,14 +22,14 @@ export async function renderTracks(tracks, t, w, h, { bg = 'transparent', mediaO
   // new, unloaded element: go round again until every video is still the element that was seeked.
   for (let pass = 0; pass < 3; pass++) {
     const waits = []; const videos = [];
-    walkTimed((c, { from, to }) => {
+    walkTimed((c, { from, to, at: local }) => {
       const m = c.mediaId && mediaOf(c.mediaId);
       if (!m || t < from || t >= to) return;
       if (c.kind === 'video') {
         const v = SRC.mediaElFor(c, m); v.muted = true; if (!v.paused) v.pause();
         videos.push([c, m, v]);
         const S = SRC.sourceOf(c, m);
-        const at = Math.max(0, Math.min(srcTime(c, t - c.start) - S.offset + 0.0005, Math.max(0, S.dur - 0.002)));
+        const at = Math.max(0, Math.min(srcTime(c, local(t)) - S.offset + 0.0005, Math.max(0, S.dur - 0.002)));
         waits.push(SRC.whenReady(v).then(() => SRC.seekExact(v, at)));
       } else if (c.kind === 'image') waits.push(SRC.imageReady(m));
     }, tracks);
@@ -76,9 +79,39 @@ function frameTime(from, kind, clip, plan) {
   return plan.shiftFrom === null ? Math.max(0, Math.min(end, plan.start - clip.start)) : end;
 }
 
+// The moment in a Cut transition when B takes over, in seconds of the preset: the one its maker set, or measured on
+// tiny frames with A red and B green. A cut-out of B is a still picture, so there it stays at the end.
+const overs = new WeakMap(); // the measured moment of a preset, or of the starter it is
+export function takeOverOf(preset) {
+  if (Number.isFinite(preset.takeover)) return Math.max(0, Math.min(preset.duration, preset.takeover));
+  if (overs.has(preset.pack)) return overs.get(preset.pack);
+  const rows = deepClone(preset.pack.rows); let hasA = false; let still = false;
+  walkClips((c) => {
+    if (!c.slot) return;
+    if (c.slot.from === 'A') hasA = true; else if (c.slot.type === 'subject') still = true;
+    c.kind = 'solid'; c.color = c.slot.from === 'A' ? '#ff0000' : '#00ff00'; c.fit = 1; // content colour
+  }, rows);
+  let over = preset.duration;
+  if (!still) {
+    const n = 48; const w = 64; const h = Math.max(2, Math.round((w * preset.project.height) / preset.project.width)); const buf = new Uint8Array(w * h * 4); const samples = [];
+    const project = { ...state.project, ...preset.project, bg: '#000000', tracks: rows.map((r) => ({ ...newTrack(r.type), clips: r.clips })) };
+    for (let i = 0; i < n; i++) {
+      const t = ((i + 0.5) / n) * preset.duration; let a = 0; let b = 0;
+      renderer.render(project, t, w, h, { mediaOf: () => null, pixels: buf });
+      for (let p = 0; p < buf.length; p += 4) { const d = buf[p] - buf[p + 1]; if (d > 40) a++; else if (d < -40) b++; }
+      samples.push({ t, a: a / (w * h), b: b / (w * h) });
+    }
+    requestRender(); // put the preview back
+    over = takeOver(samples, preset.duration, hasA);
+  }
+  overs.set(preset.pack, over);
+  return over;
+}
+
 // ---------- apply ----------
-// opts: { a, b (clip ids), timing: 'insert' | 'cover', duration }. intro uses b, outro uses a, cut uses both.
-export async function applyTransition(preset, { a, b, timing = 'insert', duration = preset.duration }) {
+// opts: { a, b (clip ids), timing: 'insert' | 'cover', duration, live }. intro uses b, outro uses a, cut uses both.
+// live: frame slots play the clips, and a covering Cut changes over on the cut itself.
+export async function applyTransition(preset, { a, b, timing = 'insert', duration = preset.duration, live = false }) {
   pause();
   const P = state.project;
   const clipA = a && findClip(a); const clipB = b && findClip(b);
@@ -88,7 +121,8 @@ export async function applyTransition(preset, { a, b, timing = 'insert', duratio
   if (!tracks.includes(anchor.track)) { toast('That layer is not on the timeline you are editing.', 'warn'); return null; }
   if (anchor.track.locked) { toast('That track is locked.', 'warn'); return null; }
   const dur = Math.max(1 / (P.fps || 30), duration);
-  const plan = planTiming({ kind: preset.kind, timing, dur, anchor: anchor.clip });
+  const over = live && preset.kind === 'cut' && timing === 'cover' ? Math.min(dur, Math.round((takeOverOf(preset) / preset.duration) * dur * (P.fps || 30)) / (P.fps || 30)) : dur;
+  const plan = planTiming({ kind: preset.kind, timing, dur, anchor: anchor.clip, over: Math.max(over, dur - anchor.clip.duration) });
 
   // the pictures first: nothing on the timeline changes if one of them fails
   const rows = deepClone(preset.pack.rows);
@@ -99,7 +133,7 @@ export async function applyTransition(preset, { a, b, timing = 'insert', duratio
   for (const c of slots) {
     const { from, type } = c.slot;
     const key = `${from}:${type}`;
-    if (made.has(key)) continue;
+    if (made.has(key) || (live && type === 'frame')) continue;
     const src = (from === 'A' ? clipA : clipB) || anchor;
     if (!frames.has(from)) {
       const cv = await clipFrame(src.clip, frameTime(from, preset.kind, src.clip, plan));
@@ -132,7 +166,10 @@ export async function applyTransition(preset, { a, b, timing = 'insert', duratio
       const p = c.transform && c.transform[k]; if (!p) continue;
       p.v *= s; (p.k || []).forEach((q) => { q.v *= s; });
     }
-    if (c.slot) {
+    if (c.slot && live && c.slot.type === 'frame') {
+      Object.assign(c, { kind: 'group', fit: 1, in: 0, tracks: [], live: { of: ((c.slot.from === 'A' ? clipA : clipB) || anchor).clip.id } }); // commit fills it (live.js)
+      delete c.mediaId;
+    } else if (c.slot) {
       const got = made.get(`${c.slot.from}:${c.slot.type}`);
       c.mediaId = got.pic.id; c.slot.frame = got.frame.id; c.fit = 1;
     } else if (c.mediaId) { c.mediaId = ids.get(c.mediaId) || c.mediaId; c.fit *= Math.min(sx, sy); }

@@ -9,6 +9,8 @@ holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:2px;height:2px;
 document.body.appendChild(holder);
 
 const els = new Map(); // clipId -> { el, src }
+// a copy in a live transition slot (live.js) plays its original's element: both always show the same frame
+export const elKey = (clip) => clip.srcOf || clip.id;
 
 // Generated versions of a clip's footage (smooth slow-mo, or interpolated / enhanced for an export).
 // A version covers source time [from, to] of the original file and starts at `from`.
@@ -22,7 +24,7 @@ export function smoothCovers(s, clip) {
 }
 export function sourceOf(clip, m) {
   if (clip.kind === 'video') {
-    const o = overrides.get(clip.id);
+    const o = overrides.get(elKey(clip));
     if (o) return { path: o.file, offset: o.from, dur: o.to - o.from, generated: true };
     const s = clip.smooth;
     if (s && s.on && smoothCovers(s, clip) && !missing.has(s.file)) return { path: s.file, offset: s.from, dur: s.to - s.from, generated: true };
@@ -41,9 +43,10 @@ export function isMissing(file) { return missing.has(file); }
 export function mediaElFor(clip, m) {
   const S = sourceOf(clip, m);
   const src = mediaUrl(S.path);
-  const rec = els.get(clip.id);
+  const key = elKey(clip);
+  const rec = els.get(key);
   if (rec && rec.src === src) return rec.el;
-  if (rec) dropEl(clip.id);
+  if (rec) dropEl(key);
   const el = document.createElement(m.type === 'audio' ? 'audio' : 'video');
   el.crossOrigin = 'anonymous';
   el.preload = 'auto';
@@ -53,12 +56,12 @@ export function mediaElFor(clip, m) {
     mediaErrors.push({ t: Date.now(), clip: clip.id, path: S.path, scrub: !!S.scrub, code: e && e.code, msg: e && e.message });
     if (mediaErrors.length > 200) mediaErrors.shift();
   });
-  if (S.generated) el.addEventListener('error', () => { missing.add(S.path); dropEl(clip.id); if (S.scrub) scrubLost(S.path); }, { once: true });
+  if (S.generated) el.addEventListener('error', () => { missing.add(S.path); dropEl(key); if (S.scrub) scrubLost(S.path); }, { once: true });
   // the player may already be idle when the first frame decodes: ask for one more render
   el.addEventListener('loadeddata', () => window.dispatchEvent(new Event('mt-media-ready')), { once: true });
   el.src = src;
   holder.appendChild(el);
-  els.set(clip.id, { el, src });
+  els.set(key, { el, src });
   return el;
 }
 export function existingEl(clipId) { const r = els.get(clipId); return r ? r.el : null; }
@@ -105,6 +108,7 @@ export function imageFor(m) {
     img = new Image();
     img.crossOrigin = 'anonymous';
     img.decoding = 'async';
+    img.addEventListener('load', () => window.dispatchEvent(new Event('mt-media-ready')), { once: true }); // as for videos above
     img.src = mediaUrl(m.path);
     images.set(m.id, img);
   }
@@ -144,8 +148,9 @@ export function placeholderFor(m, fallbackW = 1280, fallbackH = 720) {
 export function setImage(id, img) { images.set(id, img); }
 export function imageReady(m) {
   const img = imageFor(m);
-  if (img.complete && img.naturalWidth) return Promise.resolve(true);
-  return new Promise((r) => { img.onload = () => r(true); img.onerror = () => r(false); });
+  if (img.complete) return Promise.resolve(img.naturalWidth > 0);
+  // listeners, not onload: several callers may wait for the same picture
+  return new Promise((r) => { img.addEventListener('load', () => r(true), { once: true }); img.addEventListener('error', () => r(false), { once: true }); });
 }
 
 // ---------- raster cache (text, shapes) ----------

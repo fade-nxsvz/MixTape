@@ -1,9 +1,9 @@
 // Alight Motion controls for Move & Transform. See am.js for how ADAPT / AM_FX work. The code is MixTape's own.
 //
-// AM counts a frequency control as cycles so far (frequency x time); MixTape does the same with the layer's local time,
-// so a keyframed frequency changes speed rather than being integrated over time.
+// Oscillate adds its Frequency up over time, so keyframing it only changes how fast it swings. The others still count
+// frequency x the layer's local time.
 import { Tm, Rm, Sm } from '../mat.js';
-import { evalProp } from '../keyframes.js';
+import { evalProp, integralProp } from '../keyframes.js';
 import { PT, BOOL, SEL } from './core.js';
 import { AM_FX, N, P100, A } from './am.js';
 
@@ -41,11 +41,14 @@ fx('am_oscillate', 'oscillate', 'Oscillate',
   [SEL('direction', 'Direction', ['Angle', 'Depth', 'Orbit']), A('angle', 'Angle', 45, -3600, 3600), N('freq', 'Frequency (Hz)', 2, 0, 16), N('mag', 'Magnitude', 25, 0, 4000, 1),
     SEL('type', 'Wave', WAVE), N('phase', 'Phase', 0, 0, 1000)],
   { xform: (P, c) => {
-    const x = P.freq * c.lt + P.phase; const w = (o) => (P.type > 0.5 ? tri(x + o) : Math.sin((x + o) * 2 * Math.PI));
-    const a = rad(P.angle); const m = w(0) * P.mag; const d = Math.round(P.direction);
+    // Phase 1 is half a swing, and both waves start at the centre
+    const x = (c.fx && c.fx.params.freq ? integralProp(c.fx.params.freq, c.lt) : P.freq * c.lt) + P.phase / 2;
+    const w = (o) => P.mag * (P.type > 0.5 ? tri(x + o + 0.25) : Math.sin((x + o) * 2 * Math.PI));
+    const a = rad(P.angle); const m = w(0); const d = Math.round(P.direction);
     if (d === 1) return { post: Sm(depth(m)) };
-    const pre = Tm(Math.cos(a) * m, Math.sin(a) * m);
-    return d === 2 ? { pre, post: Sm(depth(w(0.25) * P.mag)) } : { pre };
+    if (d !== 2) return { pre: Tm(Math.cos(a) * m, Math.sin(a) * m) };
+    const m2 = w(0.25); // Orbit: a circle that starts along Angle
+    return { pre: Tm(Math.cos(a) * m2 - Math.sin(a) * m, Math.sin(a) * m2 + Math.cos(a) * m) };
   } });
 // Pulsate and Swing: one full swing every two units of frequency x time, as in AM
 const half = (P, c) => { const x = P.freq * c.lt + P.phase; return P.type > 0.5 ? tri(x / 2) : Math.sin(x * Math.PI); };

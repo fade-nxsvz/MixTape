@@ -1,5 +1,5 @@
 // Right-click menu for layers on the timeline (and the layer actions it shares with keyboard shortcuts).
-import { state, findClip, select, commit, selection, enterGroup, splitClip, duplicateClip, removeClip, placeClip } from './state.js';
+import { state, findClip, select, commit, selection, enterGroup, removeClip, placeClip } from './state.js';
 import { copySelection, pasteClips, hasClipboard, hasAttrSource, openPasteAttributes } from './clipboard.js';
 import { copyKeys, pasteKeys, hasKeyClipboard } from './keyclip.js';
 import { promptSavePreset } from './userpresets.js';
@@ -33,7 +33,9 @@ export function parentSelectionToNewNull() {
 }
 
 let menuEl = null;
-function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } window.removeEventListener('pointerdown', onAway, true); }
+function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } window.removeEventListener('pointerdown', onAway, true); window.removeEventListener('keydown', onEsc, true); }
+// Escape closes only the menu; the layer stays selected
+function onEsc(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeMenu(); } }
 function onAway(e) { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }
 
 export function openClipMenu(x, y, clip) {
@@ -52,6 +54,7 @@ export function openClipMenu(x, y, clip) {
     item('paste', 'Paste attributes…', () => openPasteAttributes(), { key: 'Ctrl+Shift+V', disabled: !hasAttrSource() }),
     item('diamond', 'Copy keyframes', () => copyKeys(), { key: 'Ctrl+Alt+C' }),
     item('diamond', multi ? `Paste keyframes on ${sel.length} layers` : 'Paste keyframes at playhead', () => pasteKeys(), { key: 'Ctrl+Alt+V', disabled: !hasKeyClipboard() }),
+    item('diamond', 'Paste keyframes from here (keeps its place)', () => pasteKeys(true), { key: 'Ctrl+Alt+Shift+V', disabled: !hasKeyClipboard() }),
     sep(),
     item('bookmark', multi ? 'Save layers as preset…' : 'Save as preset…', () => promptSavePreset()),
     sep(),
@@ -70,15 +73,17 @@ export function openClipMenu(x, y, clip) {
     items.push(el('div', { class: 'cm-item has-sub' }, icon('link', 14), el('span', {}, 'Parent to'), icon('next', 12), sub));
   }
   items.push(sep(),
-    item('copy', 'Duplicate', () => { const d = duplicateClip(clip.id); if (d) { select(d.id); commit(); } }, { key: 'Ctrl+D' }),
-    item('split', 'Split at playhead', () => { const f = findClip(clip.id); if (f && splitClip(clip.id, state.time - f.offset)) commit(); }, { key: 'S' }),
+    item('copy', 'Duplicate', async () => (await import('./timeline.js')).duplicateSelected(), { key: 'Ctrl+D' }),
+    item('split', 'Split at playhead', async () => (await import('./timeline.js')).splitSelected(), { key: 'S' }),
     item('splitl', 'Split and delete left', async () => (await import('./timeline.js')).splitDelete('left'), { key: 'Q' }),
     item('splitr', 'Split and delete right', async () => (await import('./timeline.js')).splitDelete('right'), { key: 'W' }),
+    ...(!multi && ['video', 'image', 'audio'].includes(clip.kind) ? [item('film', 'Replace with…', async () => (await import('./replace.js')).openReplace(clip.id))] : []),
     item('trash', multi ? `Delete ${sel.length} layers` : 'Delete', () => { sel.forEach((id) => removeClip(id)); select(null); commit(); }, { key: 'Del' }));
   menuEl = el('div', { class: 'ctx-menu' }, ...items);
   document.body.appendChild(menuEl);
   const r = menuEl.getBoundingClientRect();
   menuEl.style.left = `${Math.min(x, window.innerWidth - r.width - 6)}px`;
   menuEl.style.top = `${Math.min(y, window.innerHeight - r.height - 6)}px`;
+  window.addEventListener('keydown', onEsc, true);
   setTimeout(() => window.addEventListener('pointerdown', onAway, true), 0);
 }

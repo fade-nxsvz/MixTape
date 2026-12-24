@@ -1,10 +1,11 @@
 // The Transitions tab, the layer picker shown when one is applied, and the mini-editor that builds them.
-import { state, on, emit, commit, newTrack, makeClip, walkClips, ctxTracks, media, placeClip, select, saveProject, loadProjectData, stashProject, restoreStash } from './state.js';
+import { state, on, emit, commit, resetHistory, newTrack, makeClip, walkClips, ctxTracks, media, placeClip, select, saveProject, loadProjectData, stashProject, restoreStash } from './state.js';
 import { el, icon, toast, uid, deepClone } from './util.js';
 import { savePreset, deletePreset, askText } from './userpresets.js';
 import { listTransitions, applyTransition, clipFrame, renderTracks, pictureMedia } from './transitions.js';
 import { inSession } from './collab.js';
 import { pause, seek } from './player.js';
+import { starterThumb } from './starters.js';
 import { LOOKS, listLooks, nextName, applyLook, auraAround, layersOf, grow } from './looks.js';
 
 export const KINDS = { intro: 'Intro', outro: 'Outro', cut: 'Cut' };
@@ -13,11 +14,14 @@ const KIND_HELP = {
   outro: 'Uses the last frame of the layer you choose, after it plays.',
   cut: 'Uses the last frame of one layer and the first frame of the next.',
 };
-const BACKDROP = '#ff3b5c'; // content colour
+const BACKDROP = '#3a4050'; // content colour
 const DARK = '#15151c'; // content colour
-const timing = () => (localStorage.getItem('mixtape.transTiming') === 'cover' ? 'cover' : 'insert');
+// a cut covers unless the user chose otherwise, so the clips after it stay on the beat
+export const liveClips = () => localStorage.getItem('mixtape.transLive') !== 'off';
+const liveSeg = () => seg([[true, 'Live', 'The layers keep playing inside the transition, and later changes to them show in it.'], [false, 'Stills', 'Lighter to play: one picture of each layer, taken now.']], liveClips, (v) => localStorage.setItem('mixtape.transLive', v ? 'on' : 'off'));
+const timing = (kind) => { const t = localStorage.getItem('mixtape.transTiming'); return t === 'cover' || t === 'insert' ? t : kind === 'cut' ? 'cover' : 'insert'; };
 
-function modal(title, body, foot) {
+export function modal(title, body, foot) {
   const close = () => { back.remove(); window.removeEventListener('keydown', onKey, true); };
   const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
   const back = el('div', { class: 'modal-back' }, el('div', { class: 'modal trans-modal' },
@@ -27,21 +31,42 @@ function modal(title, body, foot) {
   document.getElementById('modal-root').appendChild(back);
   return close;
 }
-const seg = (items, get, set) => {
+export const seg = (items, get, set) => {
   const box = el('div', { class: 'seg' });
   const draw = () => { box.innerHTML = ''; items.forEach(([v, label, tip]) => box.appendChild(el('button', { class: get() === v ? 'active' : '', title: tip || '', onclick: () => { set(v); draw(); } }, label))); };
   draw(); box.redraw = draw;
   return box;
 };
-const timingSeg = () => seg([['insert', 'Insert', 'The transition takes its own time: later layers on that track move later.'], ['cover', 'Cover', 'Nothing moves: it plays on a track above, ending where the layer starts (Outro: ends).']],
-  timing, (v) => localStorage.setItem('mixtape.transTiming', v));
+const timingSeg = (kind) => seg([['insert', 'Insert', 'The transition takes its own time: later layers on that track move later.'], ['cover', 'Cover', 'Nothing moves: it plays on a track above. A Cut changes from A to B exactly on the cut (with still pictures it ends there). An Intro ends where the layer starts, an Outro where it ends.']],
+  () => timing(kind), (v) => localStorage.setItem('mixtape.transTiming', v));
 
 // ---------- the tab ----------
+const bg = (url) => ({ backgroundImage: `url(${url})`, backgroundSize: 'cover', backgroundPosition: 'center' });
+let drawing = Promise.resolve(); // one starter picture at a time
+function thumbOf(p) {
+  const d = el('div', { class: 'tprev', style: p.thumb ? bg(p.thumb) : {} });
+  if (p.starter) {
+    drawing = drawing.then(async () => {
+      if (!d.isConnected || state.exporting) return;
+      const P = state.project; const w = 240; const h = Math.max(2, Math.round((w * P.height) / P.width / 2) * 2);
+      Object.assign(d.style, bg(await starterThumb(p, (from, type) => sampleMedia(from, type, 960, Math.round((960 * P.height) / P.width)), (tracks, t, mediaOf) => renderTracks(tracks, t, w, h, { bg: '#000000', mediaOf }))));
+    }).catch((e) => console.warn('starter picture', p.name, e));
+  }
+  return d;
+}
+const starterActs = (edit) => el('div', { class: 'trans-acts' }, el('span', { class: 'muted small' }, 'Starter'),
+  el('button', { class: 'icon-btn', title: 'Edit: saves a copy as your own', onclick: (e) => { e.stopPropagation(); edit(); } }, icon('gear', 13)));
+async function removeWithUndo(p) {
+  await deletePreset(p.id);
+  toast(`Deleted "${p.name}".`, 'info', 8000, { label: 'Undo', run: () => savePreset(p) });
+}
 export async function renderTransitions(root, sub) {
   const kind = String(sub).toLowerCase();
   root.appendChild(el('button', { class: 'btn block accent', onclick: () => newTransition(kind) }, icon('plus', 16), 'New transition'));
-  root.appendChild(el('div', { class: 'field-row' }, el('label', {}, 'Timing'), timingSeg()));
-  root.appendChild(el('div', { class: 'hint' }, `${KINDS[kind]}: ${KIND_HELP[kind]}`));
+  root.appendChild(el('div', { class: 'field-row' }, el('label', {}, 'Timing'), timingSeg(kind)));
+  root.appendChild(el('div', { class: 'field-row' }, el('label', {}, 'Footage'), liveSeg()));
+  root.appendChild(el('div', { class: 'hint' }, 'Live clips play up to their own end, and stand still past it. Cut-out subjects are always still pictures.'));
+  root.appendChild(el('div', { class: 'hint' }, `${KINDS[kind]}: ${KIND_HELP[kind]}${kind === 'cut' ? ' You can also drag one onto a cut on the timeline.' : ''} Movements for one layer (slide, zoom, spin…) are on its Animation tab.`));
   const holder = el('div', {});
   root.appendChild(holder);
   const list = (await listTransitions()).filter((p) => p.kind === kind);
@@ -50,14 +75,15 @@ export async function renderTransitions(root, sub) {
   const grid = el('div', { class: 'tile-grid presets' });
   for (const p of list) {
     const act = (name, title, fn) => el('button', { class: 'icon-btn', title, onclick: (e) => { e.stopPropagation(); fn(); } }, icon(name, 13));
-    grid.appendChild(el('div', { class: 'tile', title: `${p.name}: choose a layer and apply`, onclick: () => openPicker(p) },
-      el('div', { class: 'tprev', style: p.thumb ? { backgroundImage: `url(${p.thumb})`, backgroundSize: 'cover', backgroundPosition: 'center' } : {} }),
-      el('div', { class: 'tname' }, p.name),
-      el('div', { class: 'trans-acts' },
+    const tile = el('div', { class: 'tile', draggable: 'true', title: `${p.name}: choose a layer and apply${p.kind === 'cut' ? ', or drag it onto a cut' : ''}`, onclick: () => openPicker(p) }, thumbOf(p), el('div', { class: 'tname' }, p.name));
+    tile.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-mixtape-transition', p.id); e.dataTransfer.effectAllowed = 'copy'; });
+    grid.appendChild(tile);
+    if (p.starter) { tile.appendChild(starterActs(() => editTransition(p))); continue; }
+    tile.appendChild(el('div', { class: 'trans-acts' },
         act('gear', 'Edit', () => editTransition(p)),
         act('copy', 'Duplicate', async () => { await savePreset({ ...deepClone(p), id: uid('trn'), name: `${p.name} copy`, created: Date.now() }); }),
         act('text', 'Rename', async () => { const name = await askText('Rename transition', p.name, 'Rename'); if (name) await savePreset({ ...p, name }); }),
-        act('trash', 'Delete', () => deletePreset(p.id)))));
+        act('trash', 'Delete', () => removeWithUndo(p))));
   }
   holder.appendChild(grid);
 }
@@ -76,14 +102,14 @@ export async function renderLooks(root, kind) {
   const grid = el('div', { class: 'tile-grid presets' });
   for (const p of list) {
     const act = (name, title, fn) => el('button', { class: 'icon-btn', title, onclick: (e) => { e.stopPropagation(); fn(); } }, icon(name, 13));
-    grid.appendChild(el('div', { class: 'tile', title: `${p.name}: apply`, onclick: () => applyLook(p).catch((e) => toast(`Could not add it: ${e.message || e}`, 'error', 8000)) },
-      el('div', { class: 'tprev', style: p.thumb ? { backgroundImage: `url(${p.thumb})`, backgroundSize: 'cover', backgroundPosition: 'center' } : {} }),
-      el('div', { class: 'tname' }, p.name),
-      el('div', { class: 'trans-acts' },
+    const tile = el('div', { class: 'tile', title: `${p.name}: apply`, onclick: () => applyLook(p).catch((e) => toast(`Could not add it: ${e.message || e}`, 'error', 8000)) }, thumbOf(p), el('div', { class: 'tname' }, p.name));
+    grid.appendChild(tile);
+    if (p.starter) { tile.appendChild(starterActs(() => openDraft({ kind, name: p.name, preset: p }))); continue; }
+    tile.appendChild(el('div', { class: 'trans-acts' },
         act('gear', 'Edit', () => openDraft({ kind, name: p.name, preset: p })),
         act('copy', 'Duplicate (to build a stronger one from it)', async () => { const names = (await listLooks(kind)).map((x) => x.name); await savePreset({ ...deepClone(p), id: uid('look'), name: nextName(LOOKS[kind], names), created: Date.now() }); }),
         act('text', 'Rename', async () => { const name = await askText(`Rename ${LOOKS[kind]}`, p.name, 'Rename'); if (name) await savePreset({ ...p, name }); }),
-        act('trash', 'Delete', () => deletePreset(p.id)))));
+        act('trash', 'Delete', () => removeWithUndo(p))));
   }
   holder.appendChild(grid);
 }
@@ -115,6 +141,19 @@ async function lookTracks(info) {
 }
 
 // ---------- the layer picker ----------
+// A transition dropped on the timeline: goes to the cut (or the layer edge) nearest the pointer, else asks for the layer
+export async function dropTransition(id, t, track) {
+  const p = (await listTransitions()).find((x) => x.id === id); if (!p) return;
+  if (state.draft) { toast('Save or cancel the transition you are making first.', 'warn'); return; }
+  const clips = (track && !track.locked ? track.clips : []).filter(HAS_PICTURE); const reach = 40 / state.zoom + 0.05; let best = null;
+  for (const c of clips) {
+    const at = p.kind === 'outro' ? c.start + c.duration : c.start; const d = Math.abs(at - t);
+    const a = p.kind === 'cut' ? clips.find((x) => Math.abs(x.start + x.duration - c.start) < 0.06 && x !== c) : null;
+    if (d <= reach && (p.kind !== 'cut' || a) && (!best || d < best.d)) best = { d, a: p.kind === 'cut' ? a.id : p.kind === 'outro' ? c.id : undefined, b: p.kind === 'outro' ? undefined : c.id };
+  }
+  if (!best) { openPicker(p); return; }
+  await applyTransition(p, { a: best.a, b: best.b, timing: timing(p.kind), duration: p.duration, live: liveClips() }).catch((e) => toast(`Could not add the transition: ${e.message || e}`, 'error', 8000));
+}
 const HAS_PICTURE = (c) => !['audio', 'adjustment', 'null', 'camera'].includes(c.kind);
 
 // A small copy of the timeline: pick the layer (for a cut, both layers) the frames come from, then apply.
@@ -179,13 +218,14 @@ export function openPicker(preset) {
   const close = modal(`Apply "${preset.name}"`, [
     el('div', { class: 'hint keep' }, preset.kind === 'cut' ? 'Pick the layer that leaves (A) and the one that arrives (B).' : 'Pick the layer to take the frame from.'),
     roles.length > 1 ? roleSeg : null, map, shots,
-    el('div', { class: 'field-row' }, el('label', {}, 'Timing'), timingSeg()),
+    el('div', { class: 'field-row' }, el('label', {}, 'Timing'), timingSeg(preset.kind)),
+    el('div', { class: 'field-row' }, el('label', {}, 'Footage'), liveSeg()),
     el('div', { class: 'field-row' }, el('label', {}, 'Duration (s)'), durIn),
   ].filter(Boolean), (shut) => [el('button', { class: 'btn', onclick: shut }, 'Cancel'), applyBtn]);
   applyBtn.onclick = async () => {
     applyBtn.disabled = true; applyBtn.textContent = 'Working…';
     try {
-      const g = await applyTransition(preset, { a: pick.a, b: pick.b, timing: timing(), duration });
+      const g = await applyTransition(preset, { a: pick.a, b: pick.b, timing: timing(preset.kind), duration, live: liveClips() });
       if (g) { close(); return; }
     } catch (e) { console.error(e); toast(`Could not add the transition: ${e.message || e}`, 'error', 8000); }
     applyBtn.disabled = false; applyBtn.textContent = 'Apply';
@@ -229,7 +269,7 @@ async function openDraft(info) {
   // looks keep no canvas size of their own: they use the open project's
   const size = (info.preset && info.preset.project) || { width: main.width, height: main.height, fps: main.fps };
   const stash = stashProject();
-  state.draft = { ...info, stash };
+  state.draft = { ...info, stash, takeover: info.preset && info.preset.takeover };
   const project = { version: 1, name: info.name, aspect: main.aspect, ...size, bg: '#000000', media: [], tracks: [], created: Date.now() };
   if (info.preset && info.preset.pack) {
     project.media = deepClone(info.preset.pack.media || []);
@@ -237,6 +277,13 @@ async function openDraft(info) {
   }
   loadProjectData(project, null);
   try {
+    if (info.preset && info.preset.starter) { // it carries no pictures of its own, and what you save is a new one
+      const slots = []; walkClips((c) => { if (c.slot) slots.push(c); });
+      for (const c of slots) { const m = await sampleMedia(c.slot.from, c.slot.type, state.project.width, state.project.height); if (!state.project.media.some((x) => x.id === m.id)) state.project.media.push(deepClone(m)); c.mediaId = m.id; }
+      const { id, starter, created, ...own } = info.preset; const names = (LOOKS[info.kind] ? await listLooks(info.kind) : await listTransitions()).map((x) => x.name);
+      Object.assign(state.draft, { preset: own, name: nextName(info.name, names) }); state.project.name = state.draft.name;
+      resetHistory(); emit('project');
+    }
     if (LOOKS[info.kind]) {
       const { target, tracks } = await lookTracks(info);
       state.project.tracks = tracks;
@@ -244,7 +291,12 @@ async function openDraft(info) {
       select(target.id);
     } else if (!info.preset) {
       const back = makeClip('solid', { name: 'Backdrop', start: 0, duration: 1.25, extra: { color: BACKDROP, backdrop: true } });
-      state.project.tracks = [{ ...newTrack('visual'), clips: [await slotClip(info.kind === 'outro' ? 'A' : 'B', 'subject', 0.55, 0.7)] }, { ...newTrack('visual', true), clips: [back] }];
+      if (info.kind === 'cut') { // a working cut to change: A leaves, B pushes in
+        const a = await slotClip('A', 'frame', 0, 0.6); const b = await slotClip('B', 'frame', 0, 0.6); const w = state.project.width;
+        const move = (from, to) => ({ v: from, k: [{ t: 0, v: from, e: 'easeInOut' }, { t: 0.6, v: to, e: 'linear' }] });
+        a.transform.x = move(0, -w); b.transform.x = move(w, 0);
+        state.project.tracks = [{ ...newTrack('visual'), clips: [b] }, { ...newTrack('visual', true), clips: [a] }];
+      } else state.project.tracks = [{ ...newTrack('visual'), clips: [await slotClip(info.kind === 'outro' ? 'A' : 'B', 'subject', 0.55, 0.7)] }, { ...newTrack('visual', true), clips: [back] }];
       commit();
     }
   } catch (e) {
@@ -253,7 +305,8 @@ async function openDraft(info) {
     toast(`Could not open it: ${e.message || e}`, 'error', 8000);
     return;
   }
-  seek(0);
+  // open on a moment where there is something to see, not on an empty backdrop
+  seek(LOOKS[info.kind] ? 0 : info.preset ? info.preset.duration / 2 : info.kind === 'cut' ? 0.3 : 0.6);
   drawBar();
 }
 
@@ -290,8 +343,8 @@ async function saveDraft() {
   const w = 240; const h = Math.max(2, Math.round((w * P.height) / P.width / 2) * 2);
   const thumb = (await renderTracks(P.tracks, duration * 0.75, w, h, { bg: '#000000', mediaOf: media })).toDataURL('image/jpeg', 0.8);
   await savePreset({
-    id: d.preset ? d.preset.id : uid('trn'), type: 'transition', version: 1, name: d.name, kind: d.kind, duration, created: d.preset ? d.preset.created : Date.now(),
-    project: { width: P.width, height: P.height, fps: P.fps }, thumb,
+    id: (d.preset && d.preset.id) || uid('trn'), type: 'transition', version: 1, name: d.name, kind: d.kind, duration, created: (d.preset && d.preset.created) || Date.now(),
+    project: { width: P.width, height: P.height, fps: P.fps }, thumb, ...(d.kind === 'cut' && Number.isFinite(d.takeover) ? { takeover: Math.min(duration, d.takeover) } : {}),
     pack: { rows, duration, media: deepClone(P.media.filter((m) => used.has(m.id))) },
   });
   closeDraft();
@@ -323,7 +376,7 @@ function drawBar() {
     el('button', { class: 'btn small primary', onclick: () => saveDraft().catch((e) => toast(`Could not save: ${e.message || e}`, 'error', 8000)) }, label)];
   if (LOOKS[d.kind]) {
     document.getElementById('timeline').prepend(el('div', { id: 'trans-bar' }, el('span', { class: 'trans-title' }, `${LOOKS[d.kind]}: ${d.name}`),
-      el('span', { class: 'muted small' }, `Add effects to the ${{ cc: 'adjustment layer', aura: 'sample subject', shake: 'sample picture' }[d.kind]}, then save.`), ...foot(`Save ${LOOKS[d.kind]}`)));
+      el('span', { class: 'muted small' }, `Add effects to the ${{ cc: 'adjustment layer', aura: 'sample subject', shake: 'sample picture' }[d.kind]}, then save. Your film comes back afterwards.`), ...foot(`Save ${LOOKS[d.kind]}`)));
     return;
   }
   const froms = d.kind === 'cut' ? ['A', 'B'] : [d.kind === 'outro' ? 'A' : 'B'];
@@ -334,8 +387,11 @@ function drawBar() {
   } }, `+ ${type === 'subject' ? 'Subject' : 'Full frame'}${d.kind === 'cut' ? ` ${from}` : ''}`);
   document.getElementById('timeline').prepend(el('div', { id: 'trans-bar' },
     el('span', { class: 'trans-title' }, `${KINDS[d.kind]} transition: ${d.name}`),
+    el('span', { class: 'muted small' }, 'Your film is saved and comes back when you save or cancel.'),
     ...froms.flatMap((f) => [add(f, 'subject'), add(f, 'frame')]),
     el('button', { class: 'btn small', onclick: () => { const c = makeClip('solid', { name: 'Backdrop', start: 0, duration: 1.25, extra: { color: BACKDROP, backdrop: true } }); placeClip(c); select(c.id); commit(); } }, '+ Backdrop'),
+    d.kind === 'cut' ? el('button', { class: 'btn small', title: 'The moment B takes over from A. It lands on the cut when the transition is used. Click to set it to the playhead; click again on the same spot to have it found automatically.',
+      onclick: () => { d.takeover = Number.isFinite(d.takeover) && Math.abs(d.takeover - state.time) < 0.5 / state.project.fps ? undefined : state.time; drawBar(); } }, Number.isFinite(d.takeover) ? `Take-over: ${d.takeover.toFixed(2)} s` : 'Take-over: auto') : null,
     ...foot('Save transition')));
 }
 

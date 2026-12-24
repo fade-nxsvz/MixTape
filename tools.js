@@ -186,7 +186,7 @@ module.exports = function initTools({ ipcMain, app, dialog, shell, getWin, getFf
           if (!eng.installed) throw new Error('RIFE is not installed');
           const model = pickRife(eng.models, spec.model);
           if (!model) throw new Error('No RIFE model folder was found next to rife-ncnn-vulkan.exe');
-          const n = await extractFrames(cut, tmp, job, report, dur);
+          const n = await extractFrames(cut, tmp, info, job, report, dur);
           const N = Math.max(n + 1, Math.round((n * F) / srcFps));
           await fsp.mkdir(path.join(tmp, 'out'), { recursive: true });
           const stop = pollCount(path.join(tmp, 'out'), N, job, (p) => report('Interpolating (RIFE)', p));
@@ -194,7 +194,7 @@ module.exports = function initTools({ ipcMain, app, dialog, shell, getWin, getFf
           if (spec.uhd || info.width * info.height > 2560 * 1440) args.push('-u');
           const r = await runProc(eng.path, args, { job, cwd: path.dirname(eng.path) });
           stop(); check(r, 'RIFE', job);
-          await encodeFrames(path.join(tmp, 'out'), (N / n) * srcFps * (spec.slowmo ? srcFps / F : 1), audioIn, withAudio, [], part, job, report, outDur);
+          await encodeFrames(path.join(tmp, 'out'), (N / n) * srcFps * (spec.slowmo ? srcFps / F : 1), audioIn, withAudio, info, '', part, job, report, outDur);
         } else {
           const mode = spec.engine === 'blend' ? 'mi_mode=blend' : 'mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1';
           let vf = `minterpolate=fps=${F.toFixed(4)}:${mode}`;
@@ -213,12 +213,12 @@ module.exports = function initTools({ ipcMain, app, dialog, shell, getWin, getFf
           const model = eng.models.includes(spec.model) ? spec.model : (eng.models.includes('realesr-animevideov3') ? 'realesr-animevideov3' : eng.models[0]);
           if (!model) throw new Error('No Real-ESRGAN models were found');
           const native = model === 'realesr-animevideov3' ? Math.max(2, Math.ceil(scale)) : 4;
-          const n = await extractFrames(cut, tmp, job, report, dur);
+          const n = await extractFrames(cut, tmp, info, job, report, dur);
           await fsp.mkdir(path.join(tmp, 'out'), { recursive: true });
           const stop = pollCount(path.join(tmp, 'out'), n, job, (p) => report('Enhancing (Real-ESRGAN)', p));
           const r = await runProc(eng.path, ['-i', path.join(tmp, 'in'), '-o', path.join(tmp, 'out'), '-n', model, '-s', String(native), '-f', 'png', ...gpuArgs()], { job, cwd: path.dirname(eng.path) });
           stop(); check(r, 'Real-ESRGAN', job);
-          await encodeFrames(path.join(tmp, 'out'), info.fpsStr || srcFps, audioIn, withAudio, ['-vf', `scale=${W}:${H}:flags=lanczos`], part, job, report, dur, '%08d.png');
+          await encodeFrames(path.join(tmp, 'out'), info.fpsStr || srcFps, audioIn, withAudio, info, `${W}:${H}:flags=lanczos:`, part, job, report, dur);
         } else {
           const s = Math.max(0, Math.min(1, spec.strength ?? 0.5));
           const vf = `hqdn3d=${(1 + 3 * s).toFixed(2)}:${(1 + 2 * s).toFixed(2)}:${(3 + 6 * s).toFixed(2)}:${(3 + 6 * s).toFixed(2)},scale=${W}:${H}:flags=lanczos,cas=${(0.25 + 0.55 * s).toFixed(2)}`;
@@ -243,25 +243,32 @@ module.exports = function initTools({ ipcMain, app, dialog, shell, getWin, getFf
     const v4 = models.filter((m) => /^rife-v4/.test(m));
     return v4.includes('rife-v4.6') ? 'rife-v4.6' : v4[v4.length - 1] || null;
   }
-  async function extractFrames(cut, tmp, job, report, dur) {
+  // Which matrix turns the video's colours into RGB: its own tag, or for a video without one what the preview
+  // (Chromium) assumes: BT.709 from 720 lines up. ffmpeg would take BT.601 at every size.
+  const known = (v) => (v && !['unknown', 'reserved'].includes(v) ? v : null);
+  const readMatrix = (info) => (known(info.colorSpace) ? [] : ['-vf', `scale=in_color_matrix=${info.height >= 720 ? 'bt709' : 'bt601'}`]);
+  async function extractFrames(cut, tmp, info, job, report, dur) {
     await fsp.mkdir(path.join(tmp, 'in'), { recursive: true });
-    const r = await ffmpegRun([...cut, '-map', '0:v:0', '-an', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', path.join(tmp, 'in', '%08d.png')], job, (t) => report('Reading frames', t / dur));
+    const r = await ffmpegRun([...cut, '-map', '0:v:0', '-an', '-fps_mode', 'passthrough', ...readMatrix(info), '-pix_fmt', 'rgb24', path.join(tmp, 'in', '%08d.png')], job, (t) => report('Reading frames', t / dur));
     check(r, 'Frame extraction', job);
     const n = await countFiles(path.join(tmp, 'in'));
     if (!n) throw new Error('No frames were read');
     return n;
   }
-  async function encodeFrames(dir, fps, audioIn, withAudio, extra, part, job, report, dur, pattern = '%08d.png') {
+  // size: '' or the scale filter's "W:H:flags=…:". The file is BT.709 and says so, like an export; the primaries
+  // and transfer stay the source's, because the frames were not converted between those.
+  async function encodeFrames(dir, fps, audioIn, withAudio, info, size, part, job, report, dur) {
     const rate = typeof fps === 'number' ? fps.toFixed(6) : fps;
-    const args = ['-framerate', rate, '-i', path.join(dir, pattern), ...audioIn, '-map', '0:v:0'];
+    const args = ['-framerate', rate, '-i', path.join(dir, '%08d.png'), ...audioIn, '-map', '0:v:0'];
     if (withAudio) args.push('-map', '1:a:0?', '-c:a', 'aac', '-b:a', '256k', '-shortest');
-    args.push(...extra, ...encodeArgs(), part);
+    const tags = [['color_primaries', info.colorPrimaries], ['color_trc', info.colorTransfer]].filter(([, v]) => known(v)).map(([k, v]) => `:${k}=${v}`).join('');
+    args.push('-vf', `scale=${size}out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=colorspace=bt709:range=tv${tags}`, ...encodeArgs(), '-colorspace', 'bt709', '-color_range', 'tv', part);
     const r = await ffmpegRun(args, job, (t) => report('Encoding', t / dur));
     check(r, 'Encoding', job);
   }
   async function defaultOutput(spec, info, from, dur) {
     const base = path.basename(spec.input).replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '').slice(0, 40);
-    const key = crypto.createHash('sha1').update(JSON.stringify({ i: spec.input, s: info.duration, from, dur, k: spec.kind, e: spec.engine, f: spec.fps, sm: spec.slowmo, sc: spec.scale, st: spec.strength, m: spec.model, a: spec.audio })).digest('hex').slice(0, 10);
+    const key = crypto.createHash('sha1').update(JSON.stringify({ i: spec.input, s: info.duration, from, dur, k: spec.kind, e: spec.engine, f: spec.fps, sm: spec.slowmo, sc: spec.scale, st: spec.strength, m: spec.model, a: spec.audio, ...(['rife', 'realesrgan'].includes(spec.engine) ? { colors: 2 } : {}) })).digest('hex').slice(0, 10);
     return path.join(generatedDir(), `${base}-${spec.kind === 'interpolate' ? 'smooth' : 'enhanced'}-${key}.mp4`);
   }
 

@@ -169,13 +169,13 @@ export async function analyzeBeats(x, onProgress) {
   if (frames.length < 2) return none;
 
   // 4. accent of each beat: bass onset at the beat plus how much the sound changes across it
-  const n = frames.length;
   const bandMean = (a, b) => {
     const v = new Float64Array(NB); const cnt = Math.max(1, b - a);
     for (let f = a; f < b; f++) for (let k = 0; k < NB; k++) v[k] += bands[f * NB + k];
     return v.map((s) => s / cnt);
   };
-  const nov = []; const bass = [];
+  const accentsOf = (frames) => {
+  const n = frames.length; const nov = []; const bass = [];
   for (let i = 0; i < n; i++) {
     const f = frames[i];
     const a = i > 0 ? frames[i - 1] : Math.max(0, f - Math.round(period));
@@ -189,7 +189,9 @@ export async function analyzeBeats(x, onProgress) {
     bass.push(mx);
   }
   const zn = zscore(nov); const zb = zscore(bass);
-  const accent = zn.map((v, i) => Math.round((v + zb[i]) * 100) / 100);
+  return zn.map((v, i) => Math.round((v + zb[i]) * 100) / 100);
+  };
+  const accent = accentsOf(frames);
   // a frame's flux peaks when a hit is about one hop past the window centre
   const times = frames.map((f) => Math.round((((f + 1) * HOP + N / 2) / SR) * 1000) / 1000);
   // a hit right at the start has no frame before it to rise from, so the grid can begin one beat late:
@@ -200,9 +202,18 @@ export async function analyzeBeats(x, onProgress) {
     accent.unshift(0);
   }
   onProgress && onProgress(1);
-  const first = barStart(accent, 4, true);
-  return { times, down: times.map((_, i) => (((i - first) % 4) + 4) % 4 === 0), bpm: Math.round(((60 * FPS) / period) * 10) / 10, perBar: 4, source: 'builtin' };
+  const first = barPhase(accent, 4).k;
+  const frameAt = (t) => clamp01(Math.round((t * SR - N / 2) / HOP - 1), nF - 1);
+  // How hard each of these times is hit, and how accented it is, for checking another detector's beats (not saved)
+  const probe = {
+    hits: (ts) => ts.map((t) => { const f = frameAt(t); let m = 0; for (let k = -4; k <= 4; k++) m = Math.max(m, onset[f + k] || 0); return m; }),
+    accents: (ts) => accentsOf(ts.map(frameAt)),
+    sound: (f0 * HOP) / SR,
+  };
+  return withProbe({ times, down: times.map((_, i) => (((i - first) % 4) + 4) % 4 === 0), bpm: Math.round(((60 * FPS) / period) * 10) / 10, perBar: 4, source: 'builtin' }, probe);
 }
+const clamp01 = (v, max) => Math.max(0, Math.min(max, v));
+const withProbe = (bt, probe) => Object.defineProperty(bt, 'probe', { value: probe }); // not enumerable: never written to a project
 
 // ---------- AI detector (Beat This!) ----------
 // Input features, as in beat_this/preprocessing.py: 22050 Hz mono, STFT n_fft 1024, hop 441 (50 frames/s),
@@ -302,30 +313,48 @@ export const isDownbeat = (bt, i) => {
   const n = bt.perBar || 4; return (((i - (bt.first || 0)) % n) + n) % n === 0;
 };
 
-// The beat index (0 .. perBar-1) whose every perBar-th beat has the strongest accent.
-// With evenFirst, a loop whose beats are all about as strong starts its bars on the first beat
-// (otherwise the phase would be a coin toss).
-export function barStart(accent, perBar, evenFirst = false) {
-  let best = 0; let bs = -Infinity; let hi = -Infinity; let lo = Infinity;
-  for (let k = 0; k < perBar; k++) {
-    const a = accent.filter((_, i) => i % perBar === k);
-    const s = mean(a);
-    if (s > bs) { bs = s; best = k; }
-    // the median ignores one loud hit (the first sound after silence)
-    const md = a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)] ?? 0;
-    if (md > hi) hi = md;
-    if (md < lo) lo = md;
+// Which beat of the bar is really the accented one, over the whole song. sure: how far it stands out (in standard
+// errors); below 2 it is a coin toss, and k is the fallback.
+export function barPhase(accent, perBar, fallback = 0) {
+  const m = mean(accent); const sd = Math.sqrt(mean(accent.map((v) => (v - m) ** 2))) || 1;
+  let k = 0; let sure = -Infinity;
+  for (let i = 0; i < perBar; i++) {
+    const a = accent.filter((_, j) => j % perBar === i); const rest = accent.filter((_, j) => j % perBar !== i);
+    if (a.length < 3) continue;
+    const z = (mean(a) - mean(rest)) / (sd / Math.sqrt(a.length));
+    if (z > sure) { sure = z; k = i; }
   }
-  if (evenFirst) {
-    // compare the gap between the bar positions with the ordinary beat-to-beat spread (robust: median absolute deviation)
-    const srt = accent.slice().sort((x, y) => x - y); const m0 = srt[Math.floor(srt.length / 2)] ?? 0;
-    const dev = accent.map((v) => Math.abs(v - m0)).sort((x, y) => x - y);
-    const spread = 1.4826 * (dev[Math.floor(dev.length / 2)] ?? 0);
-    if (hi - lo < Math.max(0.25, spread)) return 0;
-  }
-  return best;
+  return sure >= 2 ? { k, sure } : { k: fallback, sure };
 }
-
+// The AI's beats and the steady finder's, checked against how hard the song really hits. When one is twice as fast,
+// it wins only if its extra beats are hit about as hard as the others (a drum and bass kick, not a hi-hat).
+export function chooseBeats(ai, steady) {
+  const P = steady && steady.probe;
+  if (!P || steady.times.length < 4) return ai;
+  if (ai.times.length < 4) return steady;
+  const r = ai.bpm / steady.bpm; let bt = aiLooksOff(ai, steady) ? steady : ai;
+  if (Math.abs(r - 2) < 0.15 || Math.abs(r - 0.5) < 0.04) {
+    const [fast, slow] = r > 1 ? [ai, steady] : [steady, ai];
+    const near = (t) => slow.times.some((x) => Math.abs(x - t) < 15 / fast.bpm);
+    const h = P.hits(fast.times); const med = (a) => a.sort((x, y) => x - y)[a.length >> 1] || 0;
+    bt = med(h.filter((_, i) => !near(fast.times[i]))) >= 0.7 * med(h.filter((_, i) => near(fast.times[i]))) ? fast : slow;
+    if (bt === ai && !evenGrid(ai)) bt = steady;
+  }
+  if (bt === ai && evenGrid(ai)) {
+    // no beats in the silence before the song
+    while (bt.times.length > 4 && bt.times[0] < P.sound - 0.1) { bt.times.shift(); bt.down.shift(); }
+    const acc = P.accents(bt.times); const votes = (n) => { const v = new Array(n).fill(0); bt.down.forEach((d, i) => { if (d) v[i % n]++; }); return v.indexOf(Math.max(...v)); };
+    const four = barPhase(acc, 4, votes(4)); const three = barPhase(acc, 3, votes(3));
+    const n = bt.perBar === 3 && three.sure >= 2 && three.sure > four.sure ? 3 : 4; const k = (n === 3 ? three : four).k;
+    bt.perBar = n; bt.down = bt.times.map((_, i) => i % n === k);
+  }
+  return bt;
+}
+// Nearly every beat the same length apart
+function evenGrid(bt) {
+  const d = bt.times.slice(1).map((t, i) => t - bt.times[i]); const b = 60 / bt.bpm;
+  return d.filter((x) => Math.abs(x - b) < b * 0.15).length >= d.length * 0.9;
+}
 
 // Beats that fall inside a clip, in the clip's local time (seconds from its start).
 export function beatMarks(c, bt) {

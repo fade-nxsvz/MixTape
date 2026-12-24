@@ -36,6 +36,8 @@ async function mediaPanelTests({ log, join }) {
   const { undo, stashProject, restoreStash } = await import('./state.js');
   const stash = stashProject();
   const ask = window.confirm;
+  let redraws = 0; const count = () => { redraws++; };
+  window.addEventListener('mt-media-ready', count);
   try {
     const cv = document.createElement('canvas'); cv.width = 64; cv.height = 64;
     for (const [n, col] of [['old.png', '#c00'], ['new.png', '#00c']]) {
@@ -46,6 +48,13 @@ async function mediaPanelTests({ log, join }) {
     const [older] = await importPaths([join('old.png')]);
     await importPaths([join('new.png')]);
     addMediaClip(older, 0); commit();
+    seek(0); await sleep(500); SRC.forgetMedia(older.id); requestRender();
+    await new Promise((r) => { window.addEventListener('mt-media-ready', r, { once: true }); setTimeout(r, 3000); });
+    await sleep(300); // no input from here: the picture's own load must redraw the preview
+    const px = new Uint8Array(64 * 64 * 4);
+    renderer.render(state.project, 0, 64, 64, { mediaOf: media, pixels: px });
+    const mid = px.slice((32 * 64 + 32) * 4, (32 * 64 + 32) * 4 + 4);
+    log('a picture asks for a redraw once it has loaded', redraws > 0 && mid[0] > 150 && mid[2] < 60, { redraws, mid: [...mid] });
     showTab('media', 'All'); await sleep(400);
     const names = () => [...document.querySelectorAll('#lib-content .media-card .mname')].map((x) => x.textContent);
     log('media panel lists the newest import first', names().join() === 'new.png,old.png', { names: names() });
@@ -58,6 +67,7 @@ async function mediaPanelTests({ log, join }) {
     log('undo brings deleted media and its layer back', state.project.media.length === 2 && allClips().length === 1, {});
   } finally {
     window.confirm = ask;
+    window.removeEventListener('mt-media-ready', count);
     restoreStash(stash);
   }
 }
@@ -95,6 +105,21 @@ async function lookTests({ log, join }) {
       if (p) made.push(p);
       log(`${kind}: a look saves under a numbered name and leaves the project alone`, !!p && new RegExp(`^${L.LOOKS[kind]} \\d+$`).test(suggested) && p.effects.length === 1 && snap() === before, { suggested });
     }
+    // looks travel in a pack: export the three, delete them, import, then import again
+    const K = await import('./packs.js');
+    const packFile = join('looks.mtpack');
+    const layered = { id: 'look_selftest_layers', type: 'look', version: 1, name: 'Selftest layers', kind: 'cc', created: 1, layers: [{ effects: [newEffect('shadow')] }, { effects: [newEffect('shadow')], blend: 'screen', opacity: 30 }] };
+    await K.exportPresetsPack([...made, layered, { id: 'x1', type: 'look', kind: 'other', name: 'bad' }], 'Looks', packFile);
+    for (const p of made) await window.api.deletePreset(p.id);
+    const first = await K.importPack(packFile); const again = await K.importPack(packFile);
+    made.push(layered);
+    const back = await L.listLooks();
+    const kept = made.every((p) => { const q = back.find((x) => x.id === p.id); return q && q.kind === p.kind && JSON.stringify(L.layersOf(q)) === JSON.stringify(L.layersOf(p)); });
+    log('a pack brings cc, aura and shake looks back, once', kept && first.looks === 4 && first.bad === 1 && again.looks === 0 && again.dup === 4, { kept, first, again });
+    await K.openPresetExport(); await sleep(200);
+    const rowsShown = [...document.querySelectorAll('#modal-root .pack-row')].map((x) => x.textContent);
+    log('the export window lists looks', made.every((p) => rowsShown.includes(p.name)) && rowsShown.length === (await listPresets(true)).length, { rows: rowsShown.length });
+    click('Cancel');
     select(a.id);
     await L.applyLook(made[0]);
     const adj = allClips().find((c) => c.kind === 'adjustment');
@@ -168,7 +193,7 @@ async function transitionTests({ log, join }) {
     await until(() => !state.draft, 20000);
     const p = (await T.listTransitions()).find((x) => x.kind === kind && /^Transition \d+$/.test(x.name));
     if (p) saved.push(p);
-    log(`transition editor: ${kind} saves and returns to the project untouched`, drafted && !!p && Math.abs(p.duration - 1.25) < 1e-6 && snap() === before, { duration: p && p.duration });
+    log(`transition editor: ${kind} saves and returns to the project untouched`, drafted && !!p && Math.abs(p.duration - (kind === 'cut' ? 0.6 : 1.25)) < 1e-6 && snap() === before, { duration: p && p.duration });
   }
   try {
     const [intro, outro, cut] = saved;
@@ -224,7 +249,7 @@ async function transitionTests({ log, join }) {
     log('outro inserted after the chosen layer', Math.abs(grp.start - 2) < 1e-6 && Math.abs(clip(b.id).start - 3.25) < 1e-6, { start: grp.start });
     undo();
     grp = await T.applyTransition(cut, { a: a.id, b: b.id, timing: 'insert' });
-    log('cut goes between the two layers', Math.abs(grp.start - 2) < 1e-6 && Math.abs(findClip(b.id).clip.start - 3.25) < 1e-6, { start: grp.start });
+    log('cut goes between the two layers', Math.abs(grp.start - 2) < 1e-6 && Math.abs(findClip(b.id).clip.start - 2.6) < 1e-6, { start: grp.start });
     undo();
     // video: the frame picture has the footage in it
     const [vid] = await importPaths([join('test.mp4')]);
@@ -507,6 +532,15 @@ async function rulerTests({ log }) {
   sl.remove();
   S.sliderPrefs.sens = sens0;
   log('ruler: click does not jump, drag moves, double-click resets', noJump && dragged === 25 && reset === 0, { noJump, dragged, reset });
+
+  // the small 0 and reset buttons: no 0 where the default is already 0 or 0 is out of range
+  const titles = (o) => S.slider({ step: 1, ...o }).quick.map((b) => b.title).join('|');
+  const shown = [titles({ min: 0, max: 400, def: 100 }), titles({ min: -10, max: 10, def: 0 }), titles({ min: 50, max: 100, def: 60 })];
+  const q = S.slider({ min: 0, max: 400, step: 1, value: 37, def: 100 }); q.quick[0].click(); const zeroed = q.getValue(); q.quick[1].click();
+  log('ruler: 0 and reset buttons', shown.join() === 'Set to 0|Reset to default,Reset to default,Reset to default' && zeroed === 0 && q.getValue() === 100, { shown, zeroed, reset: q.getValue() });
+  const pairBtns = (linked) => { let out; const p = S.pairRow('Size', [{ value: 30, min: 0, max: 400, step: 1, def: 100 }, { value: 50, min: 0, max: 400, step: 1, def: 80 }], { linked, onInput: (v) => { out = v; } }); const [z, r] = p.querySelectorAll('.sl-btn'); z.click(); const a = out.join(); r.click(); return `${a} ${out.join()}`; };
+  const pb = [pairBtns(true), pairBtns(false)];
+  log('ruler: 0 and reset on a pair (both when linked, else the active box)', pb.join('|') === '0,0 100,80|0,50 100,50', { pb });
 
   // paired values with the chain link: linked keeps the ratio
   let got = null;
@@ -1393,6 +1427,7 @@ async function v5Tests({ log, join, W, H, px, gl, saveCanvas }) {
     const beatText = [...document.querySelectorAll('#insp-body .sect')].some((s) => /BPM/.test(s.textContent));
     await window.api.selftestShot('ui-beats.png');
     log('beats drawn on the clip and listed on the Audio tab', drawn > 0 && beatText, { drawn, beatText });
+    await beatLinkTests({ log, song: bc, made, W, H, px, mg });
 
     // 6. the AI detector (Beat This!) on the same loop, when its model is downloaded
     const mst = await window.api.beatModelStatus();
@@ -1449,6 +1484,324 @@ async function v5Tests({ log, join, W, H, px, gl, saveCanvas }) {
     P.bg = '#000000';
     commit();
   }
+}
+
+// Beat Link through its window, then what each motion does to the picture on a beat and between beats
+async function beatLinkTests({ log, song, made, W, H, px, mg }) {
+  const B = await import('./beatlink.js');
+  const saved = localStorage.getItem('mixtape.beatLink'); localStorage.removeItem('mixtape.beatLink');
+  const gc = addMediaClip(mg, 0); gc.start = 0.3; gc.duration = 2.5; made.push(gc);
+  gc.transform.scale.k = [{ t: 0, v: 100, e: 'linear' }, { t: 1, v: 100, e: 'linear' }]; commit();
+  const own = JSON.stringify(gc.transform);
+  const f = 1 / state.project.fps;
+  const press = (label) => { const b = [...document.querySelectorAll('#insp-body button, #modal-root button')].find((x) => x.textContent.trim() === label); if (b) b.click(); return !!b; };
+  const shotAt = (t) => { renderer.render(state.project, t, W, H, { mediaOf: media, pixels: px }); return px.slice(); };
+  const diff = (a, b) => { let d = 0; for (let i = 0; i < a.length; i += 4) d += Math.abs(a[i] - b[i]); return Math.round(d / (a.length / 4)); };
+  try {
+    select(song.id); await sleep(400);
+    const opened = press('Beat Link'); await sleep(300);
+    const names = [...document.querySelectorAll('#modal-root .link-list .btn')]; names.forEach((b) => { if ((b.textContent === gc.name) !== b.classList.contains('accent')) b.click(); });
+    await window.api.selftestShot('ui-beatlink.png');
+    press('Apply'); await sleep(200);
+    const now = findClip(gc.id).clip; const fx = now.effects.find((x) => x.beat === 'size');
+    const beats = B.linkBeats(song, 'beat').map((t) => t - gc.start).filter((t) => t >= 0 && t < gc.duration);
+    const peaks = fx ? fx.params.scale.k.filter((k) => k.v > 1) : [];
+    log('beat link puts a pulse on every beat and leaves the layer\'s own keyframes', opened && !!fx && peaks.length === beats.length && beats.length > 3 && peaks.every((k, i) => Math.abs(k.t - beats[i]) <= f / 2 + 1e-6) && JSON.stringify(now.transform) === own && !document.querySelector('#modal-root .link-list'),
+      { opened, beats: beats.length, peaks: peaks.length });
+    const all = B.linkBeats(song, 'beat'); const bars = B.linkBeats(song, 'bar');
+    log('beat link can use every 2nd beat or bar starts', bars.length > 0 && bars.length < all.length && Math.abs(B.linkBeats(song, '2').length - all.length / 2) <= 1 && bars.every((t) => all.includes(t)), { all: all.length, bars: bars.length });
+    const c = findClip(gc.id).clip; c.effects = []; const on = Math.round(beats[1] / f) * f + gc.start; const plain = shotAt(on); const res = {};
+    for (const motion of Object.keys(B.MOTIONS)) {
+      c.effects = [];
+      const n = B.linkLayer(c, all, { ...B.DEFAULTS, motion, strength: 100, decay: 0.1 }); B.linkLayer(c, all, { ...B.DEFAULTS, motion, strength: 100, decay: 0.1 });
+      const ks = c.effects.find((x) => x.beat === motion).params[B.MOTIONS[motion].key].k;
+      res[motion] = { n, hit: diff(shotAt(on), plain), rest: diff(shotAt(on + 0.15), plain), once: c.effects.filter((x) => x.beat === motion).length === 1, sorted: ks.every((k, i) => !i || k.t > ks[i - 1].t) };
+    }
+    c.effects = []; B.linkLayer(c, [0.4, 0.45, 0.5, 0.52, 0.9, 0.98].map((t) => t + gc.start), B.DEFAULTS);
+    const tight = c.effects[0].params.scale.k;
+    log('beats that sit too close still give keyframes in order', tight.length > 4 && tight.every((k, i) => !i || k.t > tight[i - 1].t), { t: tight.map((k) => +k.t.toFixed(3)) });
+    log('size, shake, rotate and flash hit on the beat and settle after it', Object.values(res).every((r) => r.n > 3 && r.hit > 3 && r.rest <= 1 && r.once && r.sorted), res);
+  } finally {
+    if (saved === null) localStorage.removeItem('mixtape.beatLink'); else localStorage.setItem('mixtape.beatLink', saved);
+    const c = findClip(gc.id); if (c) c.clip.hidden = true;
+    select(song.id); commit();
+  }
+}
+
+// The graph editor with a real pointer: points on a curve, edited presets, the large view
+async function graphTests({ log }) {
+  const { easeValue } = await import('./keyframes.js'); const { stashProject, restoreStash } = await import('./state.js');
+  const stash = stashProject(); const mine = localStorage.getItem('mixtape.curveBuiltins'); localStorage.removeItem('mixtape.curveBuiltins');
+  try {
+    loadProjectData(newProject({ name: 'Graph', aspect: '16:9', fps: 30, bg: '#000000' }), null);
+    const { makeClip } = await import('./state.js');
+    const c = makeClip('solid', { name: 'Box', start: 0, duration: 2 }); placeClip(c);
+    c.transform.x = { v: 0, k: [{ t: 0, v: 0, e: 'linear' }, { t: 2, v: 100, e: 'linear' }] };
+    commit(); select(c.id); toggleGraph(true); await sleep(500);
+    const key = () => findClip(c.id).clip.transform.x.k[0];
+    const cv = document.querySelector('.ge-canvas'); const box = document.querySelector('.ge-lanes');
+    const { graphGeom } = await import('./grapheditor.js');
+    const at = (u, v) => { const r = cv.getBoundingClientRect(); const G = graphGeom(); return { clientX: r.left + G.X(u * 2), clientY: r.top + G.Y(0, v), bubbles: true, button: 0, pointerId: 1, cancelable: true }; };
+    const grab = cv.setPointerCapture; cv.setPointerCapture = () => {};
+    const fire = (type, u, v, extra) => cv.dispatchEvent(new (type === 'dblclick' ? MouseEvent : PointerEvent)(type, { ...at(u, v), ...extra }));
+    const drag = async (u, v, u2, v2) => { const P = [at(u, v), at((u + u2) / 2, (v + v2) / 2), at(u2, v2)]; ['pointerdown', 'pointermove', 'pointermove', 'pointerup'].forEach((t, i) => cv.dispatchEvent(new PointerEvent(t, P[Math.min(i, 2)]))); await sleep(150); };
+    const tile = (title) => document.querySelector(`.ge-tbtn[title="${title}"]`);
+    const btn = (label) => [...document.querySelectorAll('.ge-side button')].find((b) => b.textContent.trim() === label);
+    const press = async (label) => { const b = btn(label); if (b && !b.disabled) b.click(); await sleep(150); return !!b; };
+    const shape = () => Array.from({ length: 41 }, (_, i) => easeValue(key(), i / 40 - (i === 40 ? 0.001 : 0), 2));
+    const same = (a, b, tol = 0.02) => a.every((x, i) => Math.abs(x - b[i]) <= tol);
+
+    fire('dblclick', 0.5, 0.5); await sleep(200);
+    const added = key().e === 'points' && key().pts.length === 3 && same(shape(), Array.from({ length: 41 }, (_, i) => i / 40));
+    await drag(0.5, 0.5, 0.3, 0.85);
+    const moved = { ...key().pts[1] }; const lit = tile('Linear').classList.contains('on') && tile('Linear').textContent.includes('*');
+    log('graph: double-click adds a point, dragging it bends the curve, and the preset stays lit', added && Math.abs(moved.x - 0.3) < 0.02 && Math.abs(moved.y - 0.85) < 0.03 && Math.abs(evalProp(findClip(c.id).clip.transform.x, 0.6) - 85) < 4 && lit, { added, moved, lit });
+
+    fire('pointerdown', moved.x, moved.y); fire('pointerup', moved.x, moved.y); await sleep(150);
+    const hx = moved.x + moved.ox; const hy = moved.y + moved.oy; await drag(hx, hy, hx + 0.1, hy - 0.2);
+    const q = { ...key().pts[1] };
+    log('graph: a smooth point turns both handles', Math.abs(q.ox - moved.ox - 0.1) < 0.02 && Math.abs(q.ix * q.oy - q.iy * q.ox) < 2e-3, { q });
+    await press('Corner'); const corner = key().pts[1].c === true; await press('Straight'); const line = key().pts[1].ox === 0; await press('Smooth'); const smooth = !key().pts[1].c && key().pts[1].ox > 0;
+    log('graph: a point can be smooth, a corner or straight', corner && line && smooth, { corner, line, smooth });
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })); await sleep(150);
+    const left = findClip(c.id); log('graph: Delete takes the picked point, not the layer', !!left && key().pts.length === 2, { layer: !!left }); if (!left) return;
+    await press('Undo edits'); log('graph: undo edits brings the preset back', key().e === 'linear' && !key().from, { e: key().e });
+
+    const bad = [];
+    for (const t of [...document.querySelectorAll('.ge-tbtn')].map((b) => b.title)) {
+      tile(t).click(); await sleep(60); const before = shape(); await press('+ Point');
+      if (key().e !== 'points' || !tile(t).classList.contains('on') || !same(before, shape(), 0.12) && !['Steps', 'Hold', 'Elastic steps', 'Stutter'].includes(t)) bad.push(t);
+    }
+    log('graph: every preset can be edited as points and stays lit', !bad.length, { bad });
+
+    tile('Overshoot').click(); await sleep(150); fire('dblclick', 0.25, 0.1); await sleep(250);
+    log('graph: a double-click beside the curve edits it large', document.querySelectorAll('.ge-canvas').length === 1 && cv.getBoundingClientRect().height >= box.clientHeight - 2, {});
+    await press('+ Point'); await press('+ Point'); await sleep(200);
+    await window.api.selftestShot('ui-graph-points.png');
+    document.querySelector('.ge-side').scrollTop = 175; await sleep(100); await window.api.selftestShot('ui-graph-presets.png');
+    log('graph: the side column fits its width', document.querySelector('.ge-side').scrollWidth <= document.querySelector('.ge-side').clientWidth, {});
+    document.querySelector('.ge-head .btn').click();
+
+    tile('Ease in').click(); await sleep(100); await press('+ Point'); await press('Flip'); const flipped = JSON.stringify(key().pts);
+    tile('Ease in').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); await sleep(100); [...document.querySelectorAll('.ge-menu button')].find((b) => b.textContent.startsWith('Update "Ease in"')).click(); await sleep(150); tile('Linear').click(); await sleep(100); tile('Ease in').click(); await sleep(100);
+    const kept = JSON.stringify(key().pts) === flipped && key().from === 'easeIn' && !btn('Undo edits');
+    tile('Ease in').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); await sleep(100);
+    [...document.querySelectorAll('.ge-menu button')].find((b) => b.textContent === 'Reset to original').click(); await sleep(150);
+    tile('Ease in').click(); await sleep(100);
+    log('graph: a built-in preset can be updated and reset', kept && key().e === 'easeIn', { kept, e: key().e });
+    tile('Bounce').click(); await sleep(100); const b0 = shape(); document.querySelector('.ge-tools .btn[title^="Reverse"]').click(); await sleep(150);
+    log('graph: any curve can be reversed', key().e === 'points' && same(shape().slice(1, 40), b0.map((v) => 1 - v).reverse().slice(1, 40), 0.06), {});
+    cv.setPointerCapture = grab;
+  } finally {
+    toggleGraph(false);
+    if (mine === null) localStorage.removeItem('mixtape.curveBuiltins'); else localStorage.setItem('mixtape.curveBuiltins', mine);
+    restoreStash(stash);
+  }
+}
+
+// The fixes and additions after the second product review
+async function reviewTests({ log, join }) {
+  const { newEffect, addTextClip, addAdjustment } = await import('./ops.js'); const { evalProp: ev, setKey, prop, slowestRate } = await import('./keyframes.js');
+  const W = 480; const H = 270; const px = new Uint8Array(W * H * 4);
+  const S = await import('./state.js'); const stash = S.stashProject(); const { groupClips, makeNull } = await import('./layers.js');
+  const shot = (t) => { renderer.render(state.project, t, W, H, { mediaOf: media, pixels: px }); return px.slice(); };
+  const diff = (a, b) => { let d = 0; for (let i = 0; i < a.length; i += 4) d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]); return d / (a.length / 2); };
+  const savePic = async (name, w, h, draw) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; draw(cv.getContext('2d')); await window.api.selftestSave(name, new Uint8Array(await (await fetch(cv.toDataURL())).arrayBuffer())); };
+  const step = async (name, fn) => { try { const [ok, info] = await fn(); log(name, ok, info || {}); } catch (e) { log(name, false, { error: String(e.stack || e).slice(0, 500) }); } };
+  try {
+    loadProjectData(newProject({ name: 'Review', aspect: '16:9', fps: 30, bg: '#000000' }), join('review.mixtape'));
+    await savePic('rv-a.png', 1280, 720, (g) => { for (let y = 0; y < 9; y++) for (let x = 0; x < 16; x++) { g.fillStyle = `hsl(${x * 22} 80% ${20 + y * 7}%)`; g.fillRect(x * 80, y * 80, 80, 80); } });
+    await savePic('rv-b.png', 1280, 720, (g) => { g.fillStyle = '#e8e8e8'; g.fillRect(0, 0, 1280, 720); g.fillStyle = '#204080'; for (let i = 0; i < 9; i++) g.fillRect(i * 160, i * 60, 90, 240); });
+    await savePic('rv-cut.png', 600, 600, (g) => { g.fillStyle = '#d04040'; g.beginPath(); g.arc(300, 300, 200, 0, 7); g.fill(); g.clearRect(280, 0, 40, 260); });
+    const [ma, mb, mc] = await importPaths([join('rv-a.png'), join('rv-b.png'), join('rv-cut.png')]); await Promise.all([ma, mb, mc].map((m) => SRC.imageReady(m)));
+    const a = addMediaClip(ma, 0); a.duration = 2; const b = addMediaClip(mb, 2); b.duration = 2; commit();
+    await step('Random Fade uncovers a flat colour and a picture bit by bit', async () => {
+      await savePic('rv-flat.png', 1280, 720, (g) => { g.fillStyle = '#d03050'; g.fillRect(0, 0, 1280, 720); }); const [mf] = await importPaths([join('rv-flat.png')]); await SRC.imageReady(mf); const got = {};
+      for (const m of [mf, ma]) {
+        const c = addMediaClip(m, 10); const full = shot(10.1); const f = newEffect('random_fade'); c.effects = [f]; const empty = new Uint8Array(full.length);
+        const at = (p, seed = 0) => { f.params.progress.v = p; f.params.seed.v = seed; return shot(10.1); };
+        got[m.name] = [0, 25, 50, 75, 100].map((p) => Math.round((1 - diff(at(p), full) / diff(empty, full)) * 100)); got.seeds = +diff(at(50, 1), at(50, 2)).toFixed(1); removeClip(c.id);
+      }
+      commit(); return [[mf, ma].every((m) => { const v = got[m.name]; return v[0] === 0 && v[4] === 100 && v[1] > 5 && v[1] < 50 && v[2] > v[1] + 8 && v[3] > v[2] + 8 && v[3] < 97; }) && got.seeds > 5, got];
+    });
+    await step('a new text goes above the layer it plays over', async () => { const t = addTextClip(); t.start = 0; const ok = findClip(t.id).ti < findClip(a.id).ti; removeClip(t.id); commit(); return [ok]; });
+    await step('movement effects move what is under an adjustment layer, without gaps', async () => {
+      seek(0.5); const adj = addAdjustment(); adj.start = 0; adj.duration = 2; const still = shot(0.55); const res = {}; let gaps = 0;
+      for (const type of ['am_shake', 'am_jitter', 'am_oscillate', 'am_pulsate', 'am_swing', 'am_spin', 'am_random_displace']) { adj.effects = [newEffect(type)]; if (type === 'am_oscillate') adj.effects[0].params.phase.v = 0.5; const p = shot(0.55); res[type] = +diff(p, still).toFixed(1); for (let i = 0; i < p.length; i += 4 * 97) if (p[i] + p[i + 1] + p[i + 2] === 0) gaps++; }
+      removeClip(adj.id); commit(); return [Object.values(res).every((d) => d > 1) && gaps === 0, { res, gaps }];
+    });
+    await step('grouping copies an outside parent\'s movement', async () => {
+      const n = makeNull(0); n.duration = 2; S.placeClip(n); n.transform.x.k = [{ t: 0, v: -200, e: 'easeInOut' }, { t: 2, v: 250, e: 'linear' }]; n.transform.rotation.k = [{ t: 0, v: 0, e: 'linear' }, { t: 2, v: 30, e: 'linear' }]; a.parent = n.id; b.parent = n.id; commit();
+      const was = [0.1, 0.8, 1.7].map((t) => shot(t)); const g = groupClips([a.id]); commit(); const now = [0.1, 0.8, 1.7].map((t) => shot(t)); const d = was.map((w, i) => +diff(w, now[i]).toFixed(3));
+      S.undo(); return [!!g && d.every((x) => x < 0.05), { d }];
+    });
+    const A = () => allClips().find((c) => c.mediaId === ma.id); const B = () => allClips().find((c) => c.mediaId === mb.id);
+    for (const c of allClips()) delete c.parent; for (const c of allClips().filter((x) => x.kind === 'null')) removeClip(c.id); commit();
+    await step('keyframes paste from where the layer is', async () => {
+      const K = await import('./keyclip.js'); const x = A(); const y = B(); x.transform.x.k = [{ t: 0, v: -400, e: 'linear' }, { t: 1, v: -200, e: 'linear' }]; y.transform.x.v = 400; commit(); select(x.id); K.copyKeys(); select(y.id); seek(2); K.pasteKeys(true);
+      const got = B().transform.x.k.map((k) => Math.round(k.v)); A().transform.x = prop(0); B().transform.x = prop(0); commit(); return [got.join() === '400,600', { got }];
+    });
+    await step('a speed ramp is two keys and one curve', async () => {
+      const R = await import('./speedramps.js'); const out = {}; let ok = true;
+      for (const r of R.SPEED_RAMPS) { const c = { kind: 'video', in: 1, speed: 1, duration: 3 }; R.applySpeedRamp(c, r.id); const v = Array.from({ length: 61 }, (_, i) => ev(c.remap, (3 * i) / 60)); const up = v.every((x, i) => !i || x >= v[i - 1] - 0.002); const want = (u) => { let s = 0; let all = 0; for (let i = 0; i < 400; i++) { const q = Math.max(0.01, r.r((i + 0.5) / 400)); all += q; if ((i + 0.5) / 400 < u) s += q; } return 1 + (3 * s) / all; }; const err = Math.max(...v.map((x, i) => Math.abs(x - want(i / 60)))); out[r.id] = [c.remap.k.length, c.remap.k[0].pts.length, +err.toFixed(3)]; ok = ok && c.remap.k.length === 2 && up && Math.abs(v[0] - 1) < 1e-6 && Math.abs(v[60] - 4) < 1e-6 && err < 0.04; }
+      const fz = { duration: 4, in: 0, remap: { v: 0, k: [{ t: 0, v: 0, e: 'linear' }, { t: 1, v: 1.5, e: 'hold' }, { t: 2, v: 1.5, e: 'linear' }, { t: 4, v: 4.5, e: 'linear' }] } };
+      const rate = slowestRate(fz, 0.1); return [ok && Math.abs(rate - 1.5) < 0.02, { out, rate }];
+    });
+    await step('RGB Curves and .cube LUTs change the picture as told', async () => {
+      const L = await import('./luts.js'); const c = A(); const at = () => { const p = shot(0.5); const i = ((H >> 1) * W + (W >> 2)) * 4; return [...p.slice(i, i + 3)]; }; const plain = at();
+      c.effects = [newEffect('rgb_curves')]; const same = at(); c.effects[0].params.all.v = [[0, 1], [1, 0]]; const neg = at();
+      const n = 5; let t = `LUT_3D_SIZE ${n}\n`; for (let bl = 0; bl < n; bl++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) t += `${bl / 4} ${g / 4} ${r / 4}\n`; // swaps red and blue
+      await window.api.selftestSave('swap.cube', new TextEncoder().encode(t)); const fx = newEffect('lut_file'); fx.params.file.v = join('swap.cube'); c.effects = [fx]; const errs = await L.lutsReady(S.walkClips); const swap = at(); c.effects = [];
+      const near = (p, q) => p.every((v, i) => Math.abs(v - q[i]) <= 4); let bad = ''; try { L.parseCube('LUT_3D_SIZE 3\n0 0 0'); } catch (e) { bad = e.message; }
+      return [near(same, plain) && near(neg, plain.map((v) => 255 - v)) && near(swap, [plain[2], plain[1], plain[0]]) && !errs.length && /27 colours/.test(bad), { plain, same, neg, swap, errs, bad }];
+    });
+    await step('Glow keeps its shape and is quick', async () => {
+      const c = addMediaClip(mc, 0); c.duration = 2; c.transform.scale.v = 60; const none = shot(0.5); c.effects = [newEffect('am_glow')]; const glow = shot(0.5);
+      // brightness along a line out from the disc's edge falls without steps back up
+      const cx = W >> 1; const cy = H >> 1; const line = []; for (let x = cx; x < W; x++) { const i = (cy * W + x) * 4; line.push(glow[i + 2] - none[i + 2]); }
+      const lit = line.filter((v) => Math.abs(v) > 6).length; const fw = 1920; const fh = 1080; const big = new Uint8Array(fw * fh * 4); const time = (n) => { const t0 = performance.now(); for (let i = 0; i < n; i++) renderer.render(state.project, 0.5, fw, fh, { mediaOf: media, pixels: big }); return (performance.now() - t0) / n; };
+      time(2); const withGlow = time(8); const inner = newEffect('am_inner_glow'); c.effects = [inner]; const innerD = diff(shot(0.5), none); c.effects = []; const without = time(8); c.effects = [newEffect('am_glow')]; commit();
+      const cv = document.createElement('canvas'); cv.width = 960; cv.height = 540; const buf = new Uint8Array(960 * 540 * 4); renderer.render(state.project, 0.5, 960, 540, { mediaOf: media, pixels: buf }); const im = cv.getContext('2d').createImageData(960, 540); for (let y = 0; y < 540; y++) im.data.set(buf.subarray((539 - y) * 3840, (540 - y) * 3840), y * 3840); cv.getContext('2d').putImageData(im, 0, 0); await window.api.selftestSave('glow.png', new Uint8Array(await (await fetch(cv.toDataURL())).arrayBuffer()));
+      removeClip(c.id); commit(); return [lit > 10 && innerD > 0.2 && withGlow - without < 12, { lit, innerD, withGlowMs: +withGlow.toFixed(1), withoutMs: +without.toFixed(1) }];
+    });
+    await step('a pen point goes in on the edge that was clicked', async () => { const M = await import('./masks.js'); const sq = [0, 0, 1, 0, 1, 1, 0, 1]; const e = M.pathEdgeAt(sq, 100, 100, 99, 50, false); const m = M.makePathMask([10, 10]); m.pts.v = sq; const c = { masks: [m] }; m.drawing = true; state.penMask = m.id; const off = M.activeMasks(c).length; state.penMask = null; return [e.i === 1 && e.d < 2 && off === 0 && M.activeMasks(c).length === 1, { e, off }]; });
+    await step('a fill keeps a whole screentone area and stops at its outline', async () => {
+      const C = await import('./cutout.js'); const w = 400; const h = 400; const res = {}; let ok = true;
+      for (const [name, pitch, r] of [['fine', 6, 1.8], ['dense', 9, 3.6], ['coarse', 13, 4.5]]) {
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.fillStyle = '#000';
+        g.save(); g.beginPath(); g.arc(200, 200, 150, 0, 7); g.clip(); for (let y = 0; y * pitch < h; y++) for (let x = 0; x * pitch < w; x++) { g.beginPath(); g.arc((x + (y % 2) / 2) * pitch, y * pitch, r, 0, 7); g.fill(); } g.restore(); g.lineWidth = 6; g.beginPath(); g.arc(200, 200, 150, 0, 7); g.stroke();
+        const p = g.getImageData(0, 0, w, h).data; const mask = new Uint8Array(w * h); C.fillRegion(p, C.fillGuide(p, w, h), mask, w, h, 200, 200, 40, 255); let inn = 0; let all = 0; let out = 0;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const d = Math.hypot(x - 200, y - 200); if (d < 140) { all++; if (mask[y * w + x]) inn++; } else if (d > 160 && mask[y * w + x]) out++; }
+        res[name] = [+(inn / all).toFixed(3), out]; ok = ok && inn / all > 0.97 && out === 0;
+      }
+      return [ok, res];
+    });
+    await step('every starter transition applies between two clips', async () => {
+      const T = await import('./transitions.js'); const bad = []; const all = (await T.listTransitions()).filter((p) => p.starter); const e0 = renderer.errors.length;
+      for (const p of all) { const n0 = state.project.media.length; const g = await T.applyTransition(p, { a: A().id, b: B().id, timing: 'cover', duration: p.duration }); if (!g) { bad.push(p.name); continue; } const s = g.start; await sleep(30); await Promise.all(state.project.media.map((m) => SRC.imageReady(m))); const mid = shot(s + 0.24); const end = shot(s + 0.49); let dark = 0; for (let i = 0; i < mid.length; i += 4 * 53) if (mid[i] + mid[i + 1] + mid[i + 2] < 6) dark++; if (diff(mid, end) < 0.5 && p.kind === 'cut') bad.push(`${p.name}: still`); if (p.kind === 'cut' && dark > (mid.length / 212) * 0.1) bad.push(`${p.name}: dark`); S.undo(); }
+      return [all.length === 17 && !bad.length && renderer.errors.length === e0, { n: all.length, bad, errors: renderer.errors.slice(e0) }];
+    });
+    await step('live transitions show the clips themselves, change on the cut and follow later edits', async () => {
+      const T = await import('./transitions.js'); const L = await import('./live.js'); const [mv] = await importPaths([join('test.mp4')]); const keep = S.stashProject();
+      try {
+        loadProjectData(newProject({ name: 'Live', aspect: '16:9', fps: 30 }), join('live.mixtape')); state.project.media.push(JSON.parse(JSON.stringify(mv)));
+        const a = addMediaClip(mv, 0); a.duration = 1.5; const b = addMediaClip(mv, 1.5); b.in = 2.5; b.duration = 1.5; commit();
+        const slot = (from, start, duration) => ({ type: 'visual', clips: [S.makeClip('image', { name: from, start, duration, extra: { slot: { from, type: 'frame' } } })] });
+        const p = { id: 'live-test', name: 'Live test', type: 'transition', kind: 'cut', duration: 1, project: { width: 1920, height: 1080, fps: 30 }, pack: { media: [], rows: [slot('A', 0, 0.4), slot('B', 0.4, 0.6)] } };
+        const pic = async (t) => { const cv = await T.renderTracks(state.project.tracks, t, 480, 270, { bg: '#000000' }); return cv.getContext('2d').getImageData(0, 0, 480, 270).data; };
+        const times = [1.12, 1.3, 1.45, 1.52, 1.8, 2.05]; const plain = []; for (const t of times) plain.push(await pic(t));
+        const g = await T.applyTransition(p, { a: a.id, b: b.id, timing: 'cover', duration: 1, live: true }); const over = 1.5 - g.start;
+        const off = []; for (let i = 0; i < times.length; i++) off.push(+diff(await pic(times[i]), plain[i]).toFixed(3));
+        const moves = diff(plain[0], plain[2]) > 0.2 && diff(plain[3], plain[5]) > 0.2;
+        // the slots cover the whole block, so what shows is theirs: a grade put on the clip afterwards must be in them
+        const old = await pic(1.8); b.effects.push(newEffect('invert')); commit(); const graded = diff(await pic(1.8), old); S.undo();
+        const right = S.splitClip(findClip(a.id).clip.id, 0.5); commit(); const slots = () => findClip(g.id).clip.tracks.flatMap((t) => t.clips); const follows = slots().find((c) => c.slot.from === 'A').live.of === right.id && diff(await pic(1.3), plain[1]) < 0.01; S.undo();
+        // cut shorter, split or hidden, a transition gives the clips back where it no longer plays
+        const G = () => findClip(g.id).clip; const like = async (i) => diff(await pic(times[i]), plain[i]) < 0.01; const cut = {};
+        G().duration = 0.5; commit(); cut.right = await like(4); S.undo();
+        { const x = G(); S.slideGroupContents(x, 0.3); x.start += 0.3; x.duration -= 0.3; commit(); cut.left = await like(0) && await like(2); S.undo(); }
+        S.splitClip(g.id, 1.6); S.removeClip(g.id); commit(); cut.split = await like(1) && await like(4); S.undo();
+        G().hidden = true; commit(); cut.hidden = await like(1); S.undo();
+        const shared = SRC.elKey(slots()[0].tracks[0].clips[0]) === a.id; const quiet = (await import('./exporter.js')).audioSegmentsForTest().length;
+        // taken apart, a copy is a layer of its own again
+        const { ungroupSelection } = await import('./clipmenu.js'); const sid = slots()[0].id; const hides = L.shownLive(state.project.tracks.flatMap((t) => t.clips), 1.3).size === 1; select(g.id); ungroupSelection(); select(sid); ungroupSelection(); const free = S.allClips().filter((c) => c.srcOf).length === 1 && S.allClips().filter((c) => c.kind === 'video').length === 4;
+        return [Math.abs(over - 0.4) < 0.03 && Math.max(...off) < 0.01 && moves && graded > 5 && follows && shared && quiet <= 2 && hides && free && Object.values(cut).every(Boolean), { cut, over, off, moves, graded, follows, shared, quiet, hides, free }];
+      } finally { S.restoreStash(keep); }
+    });
+    await step('no dark line shows between tiles, moving or not', async () => {
+      await savePic('rv-edge.png', 1920, 1080, (g) => { g.fillStyle = '#000'; g.fillRect(0, 0, 1920, 1080); g.fillStyle = '#fff'; g.fillRect(2, 2, 1916, 1076); });
+      const [me] = await importPaths([join('rv-edge.png')]); await SRC.imageReady(me); const c = addMediaClip(me, 8); c.duration = 1; const res = {};
+      c.effects = [newEffect('am_tile', { mirror: true }, { am: true })]; c.transform.scale.v = 60; const dark = (p) => { let lo = 255; for (let i = 0; i < p.length; i += 4) lo = Math.min(lo, p[i]); return lo; };
+      res.still = dark(shot(8.5)); c.transform.x.k = [{ t: 0, v: -900, e: 'linear' }, { t: 1, v: 900, e: 'linear' }]; res.moving = dark(shot(8.41)); c.effects.push(newEffect('motion_blur')); res.blurred = dark(shot(8.41));
+      const e = renderer.errors.length; removeClip(c.id); commit(); return [Object.values(res).every((v) => v > 240) && !e, res];
+    });
+    await step('Replace keeps the place, length, keyframes and effects of a layer', async () => {
+      const R = await import('./replace.js'); const [mv] = await importPaths([join('test.mp4')]); const c = addMediaClip(ma, 8); c.duration = 1.5; c.effects = [newEffect('am_invert')]; c.transform.x.k = [{ t: 0, v: 0, e: 'linear' }, { t: 1, v: 50, e: 'linear' }]; commit();
+      const keep = () => { const x = findClip(c.id).clip; return JSON.stringify([x.start, x.duration, x.transform, x.effects]); }; const was = keep();
+      R.openReplace(c.id); const tile = [...document.querySelectorAll('#modal-root .projpick-item')].find((x) => x.title === mv.name); tile.click(); const v = findClip(c.id).clip; const video = v.kind === 'video' && v.mediaId === mv.id && keep() === was && !document.querySelector('#modal-root .projpick');
+      v.in = 1; v.speed = 0.5; commit(); R.replaceMedia(v, mb); const img = v.kind === 'image' && v.speed === 1 && Math.abs(v.fit - 1.5) < 1e-6 && keep() === was; R.replaceMedia(v, mv); const back = v.kind === 'video' && v.in === 0; removeClip(c.id); commit(); return [video && img && back, { video, img, back }];
+    });
+    await step('I and O mark the part to export, and the export window offers it', async () => {
+      const key = (k) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: `Key${k.toUpperCase()}`, bubbles: true, cancelable: true })); document.activeElement?.blur?.();
+      seek(1); key('i'); seek(2.5); key('o'); const span = S.markedSpan(); const E = await import('./exporter.js'); await E.openExportDialog(); const root = document.getElementById('modal-root'); const chip = [...root.querySelectorAll('button')].find((b) => /Marked part/.test(b.textContent)); chip.click();
+      const off = chip.disabled; const foot = root.querySelector('.modal-foot').getBoundingClientRect(); const box = root.querySelector('.modal').getBoundingClientRect(); root.querySelector('.modal').scrollTop = 0; const text = root.querySelector('.modal-body').textContent; [...root.querySelectorAll('button')].find((b) => b.textContent === 'Cancel').click();
+      seek(1); key('i'); const one = JSON.stringify(state.project.marks); seek(2.5); key('o'); return [span && span[0] === 1 && span[1] === 2.5 && !off && foot.bottom <= box.bottom + 1 && one === '{"out":2.5}' && !state.project.marks, { span, one, off, text: (text.match(/\d+ frames/) || [])[0] }];
+    });
+    await step('a bezier takes exact handle numbers, and a built-in curve cannot be overwritten from its button', async () => {
+      const G = await import('./grapheditor.js'); const c = addMediaClip(ma, 8); c.transform.x.k = [{ t: 0, v: 0, e: 'linear' }, { t: 1, v: 500, e: 'linear' }]; commit(); select(c.id); if (!G.isGraphOpen()) G.toggleGraph(); await sleep(500);
+      const get = () => findClip(c.id).clip.transform.x.k[0]; const fields = () => [...document.querySelectorAll('.ge-handles input')]; const n = fields().length; const dt = new DataTransfer(); dt.setData('text', 'cubic-bezier(0.77, 0, 0.61, 1)'); fields()[0].dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); await sleep(300);
+      const pasted = JSON.stringify(get().b); const f = fields()[1]; f.value = '0.2'; f.dispatchEvent(new Event('change')); await sleep(300); const typed = JSON.stringify(get().b); const btn = [...document.querySelectorAll('.ge-tools button')].map((b) => b.textContent); G.toggleGraph(); removeClip(c.id); commit();
+      return [n === 4 && pasted === '[0.77,0,0.61,1]' && typed === '[0.77,0.2,0.61,1]' && !btn.includes('Update preset') && btn.includes('Undo edits'), { n, pasted, typed, btn }];
+    });
+    await step('every starter look applies, and the tabs show pictures of them', async () => {
+      const L = await import('./looks.js'); const bad = []; let n = 0; L.auraAround.set('frame');
+      for (const kind of ['cc', 'aura', 'shake']) for (const p of (await L.listLooks(kind)).filter((x) => x.starter)) { n++; const c = addMediaClip(mc, 0); c.duration = 2; c.transform.scale.v = 60; commit(); const was = shot(0.034); select(c.id); await L.applyLook(p); if (diff(shot(0.034), was) < 0.05) bad.push(p.name); S.undo(); S.undo(); }
+      const seen = {}; for (const tab of ['transitions', 'cc', 'aura', 'shake']) { showTab(tab, tab === 'transitions' ? 'Cut' : undefined); await sleep(2500); const t = [...document.querySelectorAll('#lib-content .tile')].filter((x) => /Starter/.test(x.textContent)); seen[tab] = [t.length, t.filter((x) => x.querySelector('.tprev').style.backgroundImage).length]; await window.api.selftestShot(`ui-starters-${tab}.png`); }
+      return [n === 14 && !bad.length && Object.values(seen).every(([x, y]) => x > 3 && x === y), { n, bad, seen }];
+    });
+    await step('New transition opens on a picture and says the film is safe', async () => {
+      const UI = await import('./transui.js'); await UI.newTransition('cut'); await sleep(200); [...document.querySelectorAll('#modal-root button')].find((x) => x.textContent === 'Create').click(); for (let i = 0; i < 60 && !document.getElementById('trans-bar'); i++) await sleep(100); await sleep(700);
+      const p = shot(state.time); const first = [p[0], p[1], p[2]].join(); let same = 0; for (let i = 0; i < p.length; i += 4) if ([p[i], p[i + 1], p[i + 2]].join() === first) same++; const text = document.getElementById('trans-bar').textContent; await window.api.selftestShot('ui-new-transition.png'); [...document.querySelectorAll('#trans-bar button')].find((x) => x.textContent === 'Cancel').click(); await sleep(300);
+      return [same < p.length / 8 && /film is saved/.test(text) && !state.draft && !!A(), { same: same / (p.length / 4) }];
+    });
+    await step('exports a part of the timeline at 23.976 fps', async () => {
+      const r = await exportVideo({ output: join('range.mp4'), short: 360, fps: 24000 / 1001, format: 'mp4', codec: 'h264', encoder: 'libx264', mbps: 4, audio: false, from: 1.5, to: 3 }); const i = r.ok ? await window.api.probe(join('range.mp4')) : null;
+      return [r.ok && r.frames === 36 && Math.abs(i.fps - 24000 / 1001) < 0.001 && [i.colorSpace, i.colorPrimaries, i.colorTransfer].every((v) => v === 'bt709'), { r: r.error || r.frames, fps: i && i.fps, tags: i && [i.colorSpace, i.colorPrimaries, i.colorTransfer] }];
+    });
+    await step('Escape closes the layer menu and keeps the layer selected', async () => { const { openClipMenu } = await import('./clipmenu.js'); select(A().id); openClipMenu(200, 200, A()); const open = !!document.querySelector('.ctx-menu'); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })); return [open && !document.querySelector('.ctx-menu') && state.sel === A().id]; });
+    // real pointer events: calling the functions directly once passed while a user's drag did nothing
+    const ptr = (n, type, x, y) => n.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y, pointerId: 1 }));
+    const dragOn = (n, dx) => { const r = n.getBoundingClientRect(); const x = r.x + r.width / 2; const y = r.y + r.height / 2; ptr(n, 'pointerdown', x, y); for (let i = 1; i <= 5; i++) ptr(n, 'pointermove', x + (dx * i) / 5, y); ptr(n, 'pointerup', x + dx, y); };
+    await step('a ruler drag follows the chosen direction', async () => {
+      const { slider } = await import('./slider.js'); const was = localStorage.getItem('mixtape.sliderDir'); const got = {};
+      for (const dir of ['push', 'dial']) { localStorage.setItem('mixtape.sliderDir', dir); const n = slider({ min: 0, max: 100, step: 1, value: 50 }); document.body.appendChild(n); dragOn(n, 40); got[dir] = n.getValue(); n.remove(); }
+      if (was === null) localStorage.removeItem('mixtape.sliderDir'); else localStorage.setItem('mixtape.sliderDir', was);
+      return [got.push > 50 && got.dial < 50, got];
+    });
+    await step('a dragged layer snaps to the middle, unless Alt is held or the setting is off', async () => {
+      const E = await import('./editprefs.js'); const was = localStorage.getItem('mixtape.centerSnap'); const cv = document.getElementById('canvas'); const c = A(); select(c.id); seek(c.start + 0.5); await sleep(300);
+      const r = cv.getBoundingClientRect(); const k = r.width / state.project.width; const y = r.y + r.height * 0.3; const x = r.x + r.width * 0.4; const T = c.transform.x; const v0 = T.v; const got = {};
+      const go = (altKey) => { T.v = 40 / k; const at = (n, type, dx) => n.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x + dx, clientY: y, altKey })); at(cv, 'pointerdown', 0); at(window, 'pointermove', -20); at(window, 'pointermove', -37); at(window, 'pointerup', -37); return +(T.v * k).toFixed(1); };
+      got.start = E.centerSnap(); E.setCenterSnap(true); got.snap = go(false); got.alt = go(true); E.setCenterSnap(false); got.off = go(false);
+      if (was === null) localStorage.removeItem('mixtape.centerSnap'); else localStorage.setItem('mixtape.centerSnap', was); T.v = v0; commit();
+      return [got.snap === 0 && Math.abs(got.alt - 3) < 0.3 && Math.abs(got.off - 3) < 0.3 && (was !== null || got.start), got];
+    });
+    await step('dragging one of several selected layers trims and moves them all', async () => {
+      const a0 = A(); const x = addMediaClip(mc, 0); x.duration = 2; const y = addMediaClip(mc, 0); y.duration = 2; commit(); const node = (c, q = '') => document.querySelector(`.clip[data-clip="${c.id}"]${q}`); const now = () => [x, y].map((c) => [c.start, c.duration]);
+      select(x.id); select(y.id, true); dragOn(node(x, ' .trim.r'), -0.5 * state.zoom); const trim = now(); const kept = S.selection().length; dragOn(node(x), 1 * state.zoom); const move = now(); removeClip(x.id); removeClip(y.id); commit();
+      return [trim[0][1] < 1.9 && Math.abs(trim[0][1] - trim[1][1]) < 1e-6 && kept === 2 && move[0][0] > 0.5 && Math.abs(move[0][0] - move[1][0]) < 1e-6 && !!a0, { trim, move, kept }];
+    });
+    await step('cutting a group keeps what is inside', async () => {
+      const x = addMediaClip(mc, 6); x.duration = 4; commit(); const g = groupClips([x.id]); commit(); const was = shot(9); const inner = () => g.tracks[0].clips[0];
+      select(g.id); seek(8); splitDelete('right'); const w = [g.duration, inner().duration]; g.duration = 4; const back = diff(shot(9), was); seek(7); splitDelete('left'); const q = [g.start, inner().start, inner().duration]; const same = diff(shot(9), was); removeClip(g.id); commit();
+      return [Math.abs(w[0] - 2) < 1e-3 && w[1] === 4 && back === 0 && Math.abs(q[1] + 1) < 1e-3 && q[2] === 4 && same === 0, { w, q, back, same }];
+    });
+    await step('a layer in a cut group does not jump when dragged, and a panel cut keeps its layers full length', async () => {
+      const x = addMediaClip(mc, 6); x.duration = 4; commit(); const g = groupClips([x.id]); commit(); select(g.id); seek(8); splitDelete('left'); S.enterGroup(g.id); await sleep(50); const c = g.tracks[0].clips[0]; const s0 = c.start;
+      dragOn(document.querySelector(`.clip[data-clip="${c.id}"]`), 0.2 * state.zoom); const s1 = c.start; S.exitGroup(0); g.manga = {}; c.manga = 'part'; commit(); select(g.id); seek(9); splitDelete('left'); const panel = [g.duration, c.start, c.duration]; removeClip(g.id); commit();
+      return [Math.abs(s0 + 2) < 1e-3 && Math.abs(s1 - s0) < 0.5 && panel[1] === 0 && Math.abs(panel[2] - panel[0]) < 1e-6, { s0, s1, panel }];
+    });
+    await step('duplicating layers in a row puts the copies after them on the same track', async () => {
+      const { duplicateSelected } = await import('./timeline.js'); const row = [6, 7, 8].map((t) => { const c = addMediaClip(mc, t); c.duration = 1; return c; }); row[1].parent = row[0].id; commit(); const tr = findClip(row[0].id).track; const same = row.every((c) => findClip(c.id).track === tr);
+      select(null); row.forEach((c) => select(c.id, true)); duplicateSelected(); const made = S.selection().map((id) => findClip(id)); const at = made.map((f) => f.clip.start); const ok = made.every((f) => f.track === tr) && at.join() === '9,10,11' && made[1].clip.parent === made[0].clip.id;
+      [...row.map((c) => c.id), ...made.map((f) => f.clip.id)].forEach((id) => removeClip(id)); commit(); return [same && ok, { same, at }];
+    });
+    await step('a missing LUT ends the export with a message', async () => {
+      const c = A(); const fx = newEffect('lut_file'); fx.params.file.v = join('no-such.cube'); c.effects = [fx]; const r = await exportVideo({ output: join('nolut.mp4'), short: 360, fps: 30, format: 'mp4', codec: 'h264', encoder: 'libx264', mbps: 4, audio: false }); c.effects = []; commit();
+      return [!r.ok && /no-such\.cube/.test(r.error), { error: r.error }];
+    });
+    await step('Delete removes a clicked keyframe, not its layer', async () => {
+      const { deleteSelected } = await import('./timeline.js'); const x = addMediaClip(mc, 6); x.duration = 2; x.transform.scale.k = [{ t: 0.5, v: 50, e: 'linear' }, { t: 1.5, v: 80, e: 'linear' }]; commit(); select(x.id);
+      dragOn(document.querySelectorAll(`.clip[data-clip="${x.id}"] .kfm`)[1], 0); deleteSelected(); const left = x.transform.scale.k.map((k) => k.t); const there = !!findClip(x.id); removeClip(x.id); commit(); return [there && left.join() === '0.5', { left, there }];
+    });
+    await step('the graph shows real values and speed', async () => {
+      const c = A(); c.transform.x = { v: 0, k: [{ t: 0, v: 100, e: 'easeInOut' }, { t: 1, v: -40, e: 'linear' }, { t: 2, v: 60, e: 'linear' }] }; commit(); select(c.id); toggleGraph(true); await sleep(400); const { graphGeom } = await import('./grapheditor.js');
+      const go = async (l) => { [...document.querySelectorAll('.ge-mode button')].find((x) => x.textContent === l).click(); await sleep(150); return graphGeom(); }; const v = await go('Values'); const fall = v.S(0, 0, 0) < v.S(0, 0, 1); const back = Math.abs(v.sAt(0, 0, v.S(0, 0, 0.3)) - 0.3) < 1e-6; await window.api.selftestShot('ui-graph-values.png'); const s = await go('Speed'); await window.api.selftestShot('ui-graph-speed.png'); const top = s.R[0][1]; await go('Curve'); toggleGraph(false);
+      return [fall && back && top > 150 && top < 600, { R: v.R[0], top }];
+    });
+    await step('search lists an effect once, and the filter box empties on another tab', async () => { const { searchItems } = await import('./search.js'); const g = searchItems('glow').filter((x) => x.kind === 'effect').map((x) => x.label); showTab('effects', 'All'); const f = document.querySelector('.drawer-filter'); f.value = 'glow'; f.dispatchEvent(new Event('input')); showTab('text'); return [g.length > 3 && new Set(g).size === g.length && f.value === '', { g, left: f.value }]; });
+    await step('the export window and Settings open', async () => { const { openExportDialog } = await import('./exporter.js'); await openExportDialog(); await sleep(300); await window.api.selftestShot('ui-export.png'); const m = document.querySelector('#modal-root .modal'); const ok = /More options/.test(m.textContent) && /Export video/.test(m.textContent); document.querySelector('#modal-root .modal-back').remove(); return [ok]; });
+  } finally { toggleGraph(false); S.restoreStash(stash); }
 }
 
 // 6. background removal: a red ball on a grey-blue background
@@ -2265,6 +2618,7 @@ async function newFeatureTests({ log, join, W, H, px, gl, mv, vclip, tclip, scli
     const a3 = await runJob({ kind: 'enhance', input: mv.path, from: 0, to: 0.3, engine: 'realesrgan', scale: 2, audio: true, output: join('tool_esrgan_2x.mp4') }).promise.catch((e) => ({ error: String(e) }));
     log('enhance 2x (Real-ESRGAN)', !a3.error && a3.width === Math.round(mv.width * 2 / 2) * 2, a3);
   }
+  await engineColourTests({ log, join });
   if (st.rife.installed && st.realesrgan.installed) {
     vclip.speed = 0.5; commit();
     const r3 = await exportVideo({ output: join('out_720p60_ai.mp4'), short: 720, fps: 60, format: 'mp4', codec: 'h264', encoder: 'libx264', mbps: 8, audio: true, maxDuration: 0.5, interp: 'rife', enhance: 'realesrgan' });
@@ -2297,6 +2651,30 @@ async function newFeatureTests({ log, join, W, H, px, gl, mv, vclip, tclip, scli
   await sleep(200);
 }
 
+// The AI engines go through PNG frames and back: strong colours must come out as the preview showed them,
+// for files with and without a colour tag, HD and SD.
+async function engineColourTests({ log, join }) {
+  const st = await engineStatus(true);
+  const frame = async (file) => {
+    const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.muted = true; v.src = mediaUrlOf(file);
+    await SRC.whenReady(v); await SRC.seekExact(v, 0.2);
+    const cv = document.createElement('canvas'); cv.width = 8; cv.height = 8;
+    const g = cv.getContext('2d'); g.drawImage(v, 0, 0, 8, 8);
+    return [...g.getImageData(4, 4, 1, 1).data].slice(0, 3);
+  };
+  for (const [name, w, h, tag] of [['HD, tagged', 1280, 720, 'bt709'], ['HD, no tag', 1280, 720, ''], ['SD, no tag', 640, 360, ''], ['SD, tagged', 640, 360, 'smpte170m']]) {
+    const src = join(`colour_${h}_${tag || 'untagged'}.mp4`);
+    if (!(await window.api.selftestColour(src, w, h, h >= 720 ? 'bt709' : 'smpte170m', tag))) { log(`engine colours: test clip (${name})`, false); continue; }
+    const before = await frame(src);
+    for (const [engine, spec] of [['rife', { kind: 'interpolate', fps: 60 }], ['realesrgan', { kind: 'enhance', scale: 1 }]]) {
+      if (!st[engine].installed) continue;
+      const out = join(`colour_${h}_${tag || 'untagged'}_${engine}.mp4`);
+      const r = await runJob({ ...spec, input: src, from: 0, to: 0.5, engine, audio: false, output: out }).promise.catch((e) => ({ error: String(e) }));
+      const after = r.error ? null : await frame(out);
+      log(`${engine} keeps colours (${name})`, !!after && after.every((v, i) => Math.abs(v - before[i]) <= 8), { before, after, error: r.error });
+    }
+  }
+}
 export async function runSelfTest(dir, openEditor, opts = {}) {
   const report = { started: new Date().toISOString(), steps: [], errors: [] };
   const log = (name, ok, extra = {}) => { report.steps.push({ name, ok, ...extra }); console.log('[selftest]', name, ok); };
@@ -2354,9 +2732,21 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
       await mediaPanelTests({ log, join });
       throw new Error('only=media: stopping after the media panel checks');
     }
+    if (opts.only === 'colours') {
+      await engineColourTests({ log, join });
+      throw new Error('only=colours: stopping after the engine colour checks');
+    }
     if (opts.only === 'looks') {
       await lookTests({ log, join });
       throw new Error('only=looks: stopping after the look checks');
+    }
+    if (opts.only === 'review') {
+      await reviewTests({ log, join });
+      throw new Error('only=review: stopping after the review checks');
+    }
+    if (opts.only === 'graph') {
+      await graphTests({ log });
+      throw new Error('only=graph: stopping after the graph editor checks');
     }
     if (opts.only === 'transitions') {
       await transitionTests({ log, join });
@@ -2569,6 +2959,8 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
     await shatterTests({ log, join, W, H, px, saveCanvas });
     await mediaPanelTests({ log, join });
     await lookTests({ log, join });
+    await graphTests({ log });
+    await reviewTests({ log, join });
     await transitionTests({ log, join });
     await v9Tests({ log, join, saveCanvas });
 

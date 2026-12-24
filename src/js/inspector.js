@@ -1,16 +1,16 @@
 // Right panel: properties of the selected clip (keyframeable), effect stack, project details.
 import { state, on, commit, selectedClip, media, ASPECTS, dimsForAspect, makeClip, placeClip, select, findClip, walkClips } from './state.js';
 import { el, icon, clamp, hexToRgba, rgbaToHex, fmtShort } from './util.js';
-import { evalProp, setValue, toggleKey, keyIndexAt, hasKeys, EASINGS, prop, keyTimes, scaleKeys, ensureProp, setKey, forEachProp, remapped, srcTime, srcRange, retimeContents, followShift } from './keyframes.js';
+import { evalProp, setEase, setValue, toggleKey, keyIndexAt, hasKeys, EASINGS, prop, keyTimes, scaleKeys, ensureProp, setKey, forEachProp, remapped, srcTime, srcRange, retimeContents, followShift } from './keyframes.js';
 import { EFFECT_MAP, effectHint, controlsOf, applyEffectPreset } from './effects.js';
 import { setParent, parentCandidates, xctxFor } from './layers.js';
-import { enterGroup } from './state.js';
+import { enterGroup, isGenerated } from './state.js';
 import { ungroupSelection, parentSelectionToNewNull, groupSelection } from './clipmenu.js';
 import { copySelection, openPasteAttributes, hasAttrSource } from './clipboard.js';
 import { promptSavePreset } from './userpresets.js';
-import { selection, removeClip, duplicateClip } from './state.js';
+import { selection, removeClip } from './state.js';
 import { requestRender, layoutCanvas } from './player.js';
-import { FONTS, BLEND_MODES, BLEND_LABELS, ANIMS } from './presets.js';
+import { FONTS, BLEND_MODES, BLEND_LABELS, ANIMS, DEFAULT_TEXT, DEFAULT_SHAPE } from './presets.js';
 import { SHAPE_LIST, SHAPE_INFO, SHAPE_DEFAULTS } from './shapes.js';
 import { showTab } from './library.js';
 import { newEffect } from './ops.js';
@@ -26,14 +26,17 @@ import { layerSizes } from './xform.js';
 import { enginePicker, smoothState, renderSmooth, toolPrefs, saveToolPrefs } from './aitools.js';
 import { toast, mediaUrl, foldHints } from './util.js';
 import { SPEED_RAMPS, applySpeedRamp } from './speedramps.js';
-import { decodeMono, analyzeBeats, beatMarks, MEL, melSpect, beatsFromLogits, aiLooksOff, emptyBeats, setPerBar, shiftBars, halfTempo, doubleTempo, fillGrid } from './beats.js';
+import { decodeMono, analyzeBeats, beatMarks, MEL, melSpect, beatsFromLogits, chooseBeats, emptyBeats, setPerBar, shiftBars, halfTempo, doubleTempo, fillGrid } from './beats.js';
 import { markBeat } from './beatedit.js';
+import { openBeatLink } from './beatlink.js';
+import { curvesControl, lutControl } from './lutui.js';
+import { FPS_LIST } from './exporter.js';
 import { bgPicker, defaultBg, setDefaultBg, isTransparentBg, bgName } from './bgpick.js';
 import { slider, sliderPrefs, SLIDER_SENS, valueBox, pairRow } from './slider.js';
 import { AFX_DEFAULTS, AFX_PARAMS, AFX_PRESETS, AFX_KEYED, afxActive } from './audiofx.js';
 import { sessionLogOn, setSessionLog, openSessionLogs } from './sessionlog.js';
 import { keysFor, openShortcuts } from './shortcuts.js';
-import { jumpKey, toggleAllKeys } from './timeline.js';
+import { jumpKey, toggleAllKeys, duplicateSelected } from './timeline.js';
 
 let tabsEl; let bodyEl;
 let tab = null;
@@ -42,11 +45,23 @@ let openFx = new Set();
 const fxTab = new Map(); // effect id -> 'settings' | 'anim' (effects with animation presets)
 let fonts = FONTS.slice();
 
+export function openInspTab(id) { tab = id; clearFind(); build(); }
 export function initInspector() {
   tabsEl = document.getElementById('insp-tabs');
   bodyEl = document.getElementById('insp-body');
   on('select', () => { build(); });
-  on('project', () => build(true));
+  // A press on a control must reach it: leaving a value box saves the value, and rebuilding the panel then would swap
+  // the control away before its click. So a rebuild waits for the release, and for a box that is being typed in.
+  const insp = document.getElementById('inspector'); let held = false; let late = false;
+  const typing = () => { const a = document.activeElement; return insp.contains(a) && a.matches('textarea, input[type=text], input[type=number]'); };
+  const flush = () => { if (held || !late) return; if (typing()) { refresh(); return; } late = false; build(true); };
+  const release = () => { if (held) setTimeout(() => { held = false; flush(); }); };
+  insp.addEventListener('pointerdown', () => { held = true; }, true);
+  insp.addEventListener('focusout', () => setTimeout(flush));
+  insp.addEventListener('change', (e) => { if (e.target.tagName === 'SELECT') release(); }); // its list swallows the pointer release
+  for (const type of ['pointerup', 'pointercancel', 'dragend', 'blur']) window.addEventListener(type, (e) => { if (type !== 'blur' || e.target === window) release(); }, true);
+  window.addEventListener('keydown', release, true);
+  on('project', () => { if (held) late = true; else { late = false; build(true); } });
   on('load', () => build());
   on('prefs', () => { if (state.project) build(true); }); // Settings closed: show its changes in Details
   on('theme', () => { if (state.project && !selectedClip()) build(true); }); // the Theme and UI look boxes in Details
@@ -268,14 +283,17 @@ function numInput(value, step, onInput, onChange, min, max) {
   return valueBox({ value, step: step ?? 0.01, min: min ?? -Infinity, max: max ?? Infinity, onInput, onChange });
 }
 
+const lastBox = {}; // the box last touched per pair, so rebuilding the panel after an edit keeps it
 // Two keyframeable values on one row (X/Y, W/H) with a chain link and one ruler (Alight Motion style).
 function pairPropRow(label, pa, pb, spec, clip, linkKey, linkedDefault = false) {
   const lt = () => localTime(clip);
   let links = {}; try { links = JSON.parse(localStorage.getItem('mixtape.links') || '{}'); } catch { /* fresh */ }
   const kf = el('button', { class: 'kf', title: 'Add / remove keyframes (both values) at playhead' }, icon('diamond', 13));
   let prev = [evalProp(pa, lt()), evalProp(pb, lt())];
-  const row = pairRow(label, [{ value: prev[0], ...spec }, { value: prev[1], ...spec }], {
+  const [da, db] = Array.isArray(spec.def) ? spec.def : [spec.def, spec.def]; // one default for both, or [a, b]
+  const row = pairRow(label, [{ value: prev[0], ...spec, def: da }, { value: prev[1], ...spec, def: db }], {
     linked: links[linkKey] ?? linkedDefault,
+    active: lastBox[linkKey], onActive: (i) => { lastBox[linkKey] = i; },
     onLink: (v) => { links[linkKey] = v; localStorage.setItem('mixtape.links', JSON.stringify(links)); },
     onInput: ([a, b]) => { if (a !== prev[0]) setValue(pa, lt(), a); if (b !== prev[1]) setValue(pb, lt(), b); prev = [a, b]; requestRender(); },
     onChange: () => commit(),
@@ -288,7 +306,7 @@ function pairPropRow(label, pa, pb, spec, clip, linkKey, linkedDefault = false) 
   };
   const ease = el('select', {}, ...Object.entries(EASINGS).map(([k, e]) => el('option', { value: k }, e.label)));
   const easeRow = el('div', { class: 'ease-row hidden' }, el('span', { class: 'plabel muted small' }, '↳ easing to next'), ease, el('span'));
-  ease.addEventListener('change', () => { for (const p of [pa, pb]) { const i = keyIndexAt(p, lt()); if (i >= 0) p.k[i].e = ease.value; } commit(); });
+  ease.addEventListener('change', () => { for (const p of [pa, pb]) { const i = keyIndexAt(p, lt()); if (i >= 0) setEase(p.k[i], ease.value); } commit(); });
   const upd = () => {
     const t = lt();
     prev = [evalProp(pa, t), evalProp(pb, t)];
@@ -326,7 +344,7 @@ function propRow(label, p, spec, clip) {
     const lim = spec.clamp ? [spec.min, spec.max] : [];
     n = numInput(0, spec.step, (v) => { change(v / mul); r.setValue(v); }, done, ...lim);
     set = (v) => { v = Number(v) * mul; if (!focused(n)) n.value = +v.toFixed(3); if (!r.dragging) r.setValue(v); };
-    ctl = el('div', { class: 'ctl' }, r);
+    ctl = el('div', { class: 'ctl' }, r, ...r.quick);
     row.append(labelEl, ctl, n);
   } else if (t === 'c') {
     const ci = el('input', { type: 'color' });
@@ -376,7 +394,7 @@ function propRow(label, p, spec, clip) {
   const ease = el('select', {}, ...Object.entries(EASINGS).map(([k, e]) => el('option', { value: k }, e.label)));
   const graphBtn = el('button', { class: 'btn ghost small', title: 'Shape this curve in the graph editor', onclick: async () => (await import('./grapheditor.js')).openGraphFor(clip, p) }, icon('graph', 13));
   const easeRow = el('div', { class: 'ease-row hidden' }, el('span', { class: 'plabel muted small' }, '↳ easing to next'), ease, graphBtn);
-  ease.addEventListener('change', () => { const i = keyIndexAt(p, lt()); if (i >= 0) { p.k[i].e = ease.value; commit(); } });
+  ease.addEventListener('change', () => { const i = keyIndexAt(p, lt()); if (i >= 0) { setEase(p.k[i], ease.value); commit(); } });
   const upd = () => {
     set(evalProp(p, lt()));
     const i = keyIndexAt(p, lt());
@@ -392,12 +410,14 @@ function propRow(label, p, spec, clip) {
 }
 
 // Static (non-keyframed) controls bound to an object field.
-function fieldNum(label, obj, key, min, max, step, onCh) {
+// What reset goes back to, by field name (a shape type's own default wins).
+const FIELD_DEF = { ...DEFAULT_SHAPE, ...DEFAULT_TEXT, ...AFX_DEFAULTS, l: 0, t: 0, r: 0, b: 0, dur: 0.5, speed: 1, fadeIn: 0, fadeOut: 0 };
+function fieldNum(label, obj, key, min, max, step, onCh, hard = false) { // hard: typing can't pass the ends either
   const row = el('div', { class: 'prop' });
   let n;
-  const r = slider({ min, max, step, value: obj[key], onInput: (v) => { obj[key] = v; n.value = +Number(v).toFixed(3); onCh && onCh(); requestRender(); }, onChange: () => commit() });
-  n = numInput(obj[key], step, (v) => { obj[key] = v; r.setValue(v); onCh && onCh(); requestRender(); }, () => commit());
-  row.append(el('span', { class: 'plabel' }, label), el('div', { class: 'ctl' }, r), n, el('span'));
+  const r = slider({ min, max, step, value: obj[key], def: SHAPE_DEFAULTS[obj.type]?.[key] ?? FIELD_DEF[key], onInput: (v) => { obj[key] = v; n.value = +Number(v).toFixed(3); onCh && onCh(); requestRender(); }, onChange: () => commit() });
+  n = numInput(obj[key], step, (v) => { obj[key] = v; r.setValue(v); onCh && onCh(); requestRender(); }, () => commit(), hard ? min : undefined, hard ? max : undefined);
+  row.append(el('span', { class: 'plabel' }, label), el('div', { class: 'ctl' }, r, ...r.quick), n, el('span'));
   return row;
 }
 function fieldColor(label, obj, key) {
@@ -442,13 +462,19 @@ function renderMulti() {
       el('span', { class: 'multi-name', title: 'Show this layer only', onclick: () => select(c.id) }, c.kind === 'text' ? (c.text.content || 'Text').split('\n')[0] : c.name || c.kind),
       el('span', { class: 'muted small' }, c.kind),
       el('button', { class: 'icon-btn', title: 'Remove from the selection', onclick: () => select(c.id, true) }, icon('x', 13)))))),
+    ...(clips.some((c) => c.mediaId && c.kind !== 'audio') ? [sect('Change all', el('div', { class: 'multi-grid' },
+      ...[['fit', 'Fit canvas'], ['fill', 'Fill canvas']].map(([mode, label]) => act('full', label, () => { for (const c of clips) { const m = c.kind !== 'audio' && media(c.mediaId); if (!m) continue; c.fitMode = mode; c.fit = fitFor(m, mode); c.transform.scale.v = 100; c.transform.scale.k = []; } commit(); }))),
+    ...[['Scale (%)', 'scale', 1, 1000], ['Rotation', 'rotation', -360, 360], ['Opacity', 'opacity', 0, 100]].map(([label, key, min, max]) => {
+      const vals = clips.filter((c) => c.kind !== 'audio').map((c) => evalProp(c.transform[key], localTime(c))); const mixed = vals.some((v) => Math.abs(v - vals[0]) > 1e-6);
+      return el('div', { class: 'prop wide' }, el('span', { class: 'plabel' }, label), el('div', { class: 'ctl' }, numInput(vals[0] ?? 100, 1, (v) => { for (const c of clips) if (c.kind !== 'audio') setValue(c.transform[key], localTime(c), v); requestRender(); }, () => commit(), min, max)), el('span', { class: 'muted small' }, mixed ? 'mixed' : ''));
+    }))] : []),
     sect('Actions', el('div', { class: 'multi-grid' },
       act('copy', 'Copy', () => { if (copySelection()) toast('Copied'); }),
       act('paste', 'Paste attributes…', () => openPasteAttributes(), { disabled: !hasAttrSource(), title: 'Copy a layer first (Ctrl+C), then paste its settings onto all of these' }),
       act('group', 'Group', groupSelection, { accent: true }),
       act('nul', 'Parent to new null', parentSelectionToNewNull, { accent: true }),
       act('bookmark', 'Save as preset…', () => promptSavePreset()),
-      act('copy', 'Duplicate', () => { const made = ids.map((id) => duplicateClip(id)).filter(Boolean); if (made.length) { select(made[0].id); made.slice(1).forEach((d) => select(d.id, true)); commit(); } }),
+      act('copy', 'Duplicate', duplicateSelected),
       act('trash', 'Delete', () => { ids.forEach((id) => removeClip(id)); select(null); commit(); }),
       act('x', 'Clear selection', () => select(null))),
       el('div', { class: 'prop wide', style: { marginTop: '8px' } }, el('span', { class: 'plabel' }, 'Parent'), el('div', { class: 'ctl' }, parentSel), el('span'))),
@@ -553,14 +579,14 @@ function renderBasic(c) {
     }
   }
   if (c.kind === 'null') return;
-  const layer = [...propRow('Opacity', T.opacity, { min: 0, max: 100, step: 1, clamp: true }, c),
+  const layer = [...propRow('Opacity', T.opacity, { min: 0, max: 100, step: 1, clamp: true, def: 100 }, c),
     fieldSelect('Blend mode', c, 'blend', BLEND_MODES.map((b) => [b, BLEND_LABELS[b]]))];
   if (c.kind === 'solid') layer.push(fieldColor('Color', c, 'color'));
   bodyEl.appendChild(sect('Layer', ...layer));
   if (c.kind !== 'adjustment') bodyEl.appendChild(shadowSection(c));
   if (c.kind !== 'adjustment') {
     bodyEl.appendChild(sect('Flip', fieldBool('Horizontal', c, 'flipX'), fieldBool('Vertical', c, 'flipY')));
-    bodyEl.appendChild(sect('Crop', fieldNum('Left', c.crop, 'l', 0, 100, 0.1), fieldNum('Top', c.crop, 't', 0, 100, 0.1), fieldNum('Right', c.crop, 'r', 0, 100, 0.1), fieldNum('Bottom', c.crop, 'b', 0, 100, 0.1)));
+    bodyEl.appendChild(sect('Crop', ...[['Left', 'l'], ['Top', 't'], ['Right', 'r'], ['Bottom', 'b']].map(([n, k]) => fieldNum(n, c.crop, k, 0, 100, 0.1, null, true))));
   }
   bodyEl.appendChild(el('div', { class: 'hint' }, 'Click ◆ to set a keyframe at the playhead. Once a property has keyframes, changing it adds a keyframe automatically.'));
 }
@@ -596,6 +622,7 @@ function renderEffects(c) {
     const body = el('div', { class: 'fx-body' });
     const hint = effectHint(def);
     if (def.only && def.only !== c.kind) body.appendChild(el('div', { class: 'hint warn' }, `This effect only works on ${def.only} layers.`));
+    else if (def.special === 'motion' && c.kind === 'adjustment') body.appendChild(el('div', { class: 'hint warn' }, 'Motion Blur follows the movement of its own layer, so it does nothing here. Put it on the layer that moves.'));
     else if (hint) body.appendChild(el('div', { class: 'hint' }, hint));
     let list = controlsOf(def, fx);
     // effects with animation presets get two tabs: their look, and Animation (presets plus the controls under it)
@@ -622,6 +649,8 @@ function renderEffects(c) {
     list.forEach((pd) => {
       if (pd.t === 'sec') { body.appendChild(el('div', { class: 'fx-section muted small' }, pd.n)); return; }
       if (!fx.params[pd.k]) fx.params[pd.k] = prop(Array.isArray(pd.d) ? pd.d.slice() : pd.d);
+      if (pd.t === 'cv') { if (pd.k === 'all') body.append(curvesControl(fx)); return; }
+      if (pd.t === 'file') { body.append(lutControl(fx.params[pd.k])); return; }
       body.append(...propRow(pd.n + (pd.unit && pd.t === 'f' ? ` (${pd.unit})` : ''), fx.params[pd.k], { ...pd, clamp: !pd.soft }, c));
     });
     if (old) body.appendChild(el('div', { class: 'field-row' }, el('span', { class: 'hint warn' }, 'Old controls'), el('button', { class: 'btn small', onclick: reset }, 'Update')));
@@ -645,8 +674,9 @@ function sceneCameraSection(c) {
   })];
   if (S.camMode === 'timeline') {
     const P = S.place || (S.place = makePlace(state.project));
-    kids.push(...propRow('Place X (px)', P.x, { step: 1 }, c), ...propRow('Place Y (px)', P.y, { step: 1 }, c), ...propRow('Place Z (px)', P.z, { step: 1 }, c),
-      ...propRow('Scale (px per unit)', P.scale, { min: 1, step: 1 }, c),
+    const P0 = makePlace(state.project);
+    kids.push(...propRow('Place X (px)', P.x, { min: -5000, max: 5000, step: 1, def: 0 }, c), ...propRow('Place Y (px)', P.y, { min: -5000, max: 5000, step: 1, def: P0.y.v }, c), ...propRow('Place Z (px)', P.z, { min: -5000, max: 5000, step: 1, def: 0 }, c),
+      ...propRow('Scale (px per unit)', P.scale, { min: 1, max: 5000, step: 1, def: P0.scale.v }, c),
       el('div', { class: 'hint' }, `Seen through ${activeCamera(ctxTracks(), localNow()) ? 'the 3D camera layer' : 'the default view (add a 3D camera from Elements to move it)'}. Place moves the whole scene in the same space as 3D layers. The scene still draws at its own place in the layer stack: 3D layers can't pass inside it.`));
   } else if (S.camMode === 'file') kids.push(el('div', { class: 'hint' }, 'Uses the first camera saved in a model in this scene (for example the camera from a Blender file), with its animation. If no model has one, the scene\'s own camera is used.'));
   return sect('3D camera', ...kids);
@@ -659,9 +689,9 @@ function threeDSection(c) {
   return sect(['3D', el('span', { class: 'muted small' }, 'seen through the camera')],
     el('div', { class: 'prop wide' }, el('span', { class: 'plabel' }, '3D layer'), el('div', { class: 'ctl' }, cb), el('span')),
     ...(c.threeD ? [
-      ...propRow('Position Z', T.z, { min: -5000, max: 5000, step: 1 }, c),
-      ...propRow('X rotation', T.rotX, { min: -360, max: 360, step: 0.1 }, c),
-      ...propRow('Y rotation', T.rotY, { min: -360, max: 360, step: 0.1 }, c),
+      ...propRow('Position Z', T.z, { min: -5000, max: 5000, step: 1, def: 0 }, c),
+      ...propRow('X rotation', T.rotX, { min: -360, max: 360, step: 0.1, def: 0 }, c),
+      ...propRow('Y rotation', T.rotY, { min: -360, max: 360, step: 0.1, def: 0 }, c),
       el('div', { class: 'hint' }, 'Positive Z moves the layer away. X and Y rotation tilt and swing it around its anchor point. Add a 3D camera from the Elements tab to move through the scene.')] : []));
 }
 
@@ -676,20 +706,20 @@ function renderCamera(c) {
   const z = defaultZoom(P);
   bodyEl.append(
     sect(['Camera', el('button', { class: 'btn ghost small', onclick: () => { for (const k of ['x', 'y', 'rx', 'ry', 'rz', 'tx', 'ty', 'tz']) { C[k].v = 0; C[k].k = []; } C.z.v = -z; C.z.k = []; C.zoom.v = z; C.zoom.k = []; commit(); } }, 'Reset')],
-      ...propRow('Position X', C.x, { min: -5000, max: 5000, step: 1 }, c),
-      ...propRow('Position Y', C.y, { min: -5000, max: 5000, step: 1 }, c),
-      ...propRow('Position Z', C.z, { min: -10000, max: 5000, step: 1 }, c),
-      ...propRow('Zoom', C.zoom, { min: 50, max: 10000, step: 1 }, c),
-      ...propRow('Roll', C.rz, { min: -360, max: 360, step: 0.1 }, c)),
+      ...propRow('Position X', C.x, { min: -5000, max: 5000, step: 1, def: 0 }, c),
+      ...propRow('Position Y', C.y, { min: -5000, max: 5000, step: 1, def: 0 }, c),
+      ...propRow('Position Z', C.z, { min: -10000, max: 5000, step: 1, def: -z }, c),
+      ...propRow('Zoom', C.zoom, { min: 50, max: 10000, step: 1, def: z }, c),
+      ...propRow('Roll', C.rz, { min: -360, max: 360, step: 0.1, def: 0 }, c)),
     sect('Aim',
       el('div', { class: 'prop wide' }, el('span', { class: 'plabel' }, 'Point of interest'), el('div', { class: 'ctl' }, poi), el('span')),
       ...(C.poi ? [
-        ...propRow('Look at X', C.tx, { min: -5000, max: 5000, step: 1 }, c),
-        ...propRow('Look at Y', C.ty, { min: -5000, max: 5000, step: 1 }, c),
-        ...propRow('Look at Z', C.tz, { min: -5000, max: 5000, step: 1 }, c),
+        ...propRow('Look at X', C.tx, { min: -5000, max: 5000, step: 1, def: 0 }, c),
+        ...propRow('Look at Y', C.ty, { min: -5000, max: 5000, step: 1, def: 0 }, c),
+        ...propRow('Look at Z', C.tz, { min: -5000, max: 5000, step: 1, def: 0 }, c),
         el('div', { class: 'hint' }, 'The camera always faces this point. Animate the camera position around it to orbit.')] : [
-        ...propRow('Tilt', C.rx, { min: -180, max: 180, step: 0.1 }, c),
-        ...propRow('Pan', C.ry, { min: -180, max: 180, step: 0.1 }, c)])),
+        ...propRow('Tilt', C.rx, { min: -180, max: 180, step: 0.1, def: 0 }, c),
+        ...propRow('Pan', C.ry, { min: -180, max: 180, step: 0.1, def: 0 }, c)])),
     sect('Layers',
       el('div', { class: 'hint keep' }, flat ?`The camera only affects 3D layers. ${flat} layer${flat === 1 ? ' is' : 's are'} still 2D on this timeline.` : 'Every layer on this timeline is 3D.'),
       el('div', { class: 'field-row' }, el('button', { class: 'btn', disabled: !flat, onclick: () => { layers.forEach((o) => make3D(o)); commit(); } }, icon('camera', 14), 'Make all layers 3D'))),
@@ -722,7 +752,7 @@ function renderMask(c) {
   const nameOf = (t) => (t === 'path' ? 'Pen' : (SHAPE_INFO[t] || {}).name || t);
   bodyEl.appendChild(el('div', { class: 'sect-title' }, 'Shape masks', el('span', { class: 'muted small' }, `${(c.masks || []).length} · top to bottom`)));
   const addPen = () => {
-    const m = makePathMask([Math.round(sz.w), Math.round(sz.h)]);
+    const m = makePathMask([Math.round(sz.w), Math.round(sz.h)]); m.drawing = true;
     (c.masks = c.masks || []).push(m); openMasks.add(m.id); state.maskEdit = m.id; state.penMask = m.id;
     commit();
     toast('Click on the preview to place points. Click the first point (or double-click) to finish.', 'info', 6000);
@@ -748,11 +778,11 @@ function renderMask(c) {
       fieldSelect('Mode', m, 'mode', MASK_MODES),
       fieldBool('Invert', m, 'invert'),
       ...pairPropRow('Position', m.x, m.y, { min: -2000, max: 2000, step: 1, def: 0 }, c, 'maskPos'),
-      ...pairPropRow('Size', m.w, m.h, { min: 1, max: 4000, step: 1 }, c, 'maskSize'),
-      ...propRow('Rotation', m.rotation, { min: -360, max: 360, step: 0.1 }, c),
-      ...propRow('Feather', m.feather, { min: 0, max: 400, step: 0.5 }, c),
-      ...propRow('Expand', m.expand, { min: -500, max: 500, step: 1 }, c),
-      ...propRow('Opacity', m.opacity, { min: 0, max: 100, step: 1, clamp: true }, c));
+      ...pairPropRow('Size', m.w, m.h, { min: 1, max: 4000, step: 1, def: [sz.w, sz.h].map((v) => Math.round(v * (m.type === 'path' ? 1 : 0.6))) }, c, 'maskSize'),
+      ...propRow('Rotation', m.rotation, { min: -360, max: 360, step: 0.1, def: 0 }, c),
+      ...propRow('Feather', m.feather, { min: 0, max: 400, step: 0.5, def: 0 }, c),
+      ...propRow('Expand', m.expand, { min: -500, max: 500, step: 1, def: 0 }, c),
+      ...propRow('Opacity', m.opacity, { min: 0, max: 100, step: 1, clamp: true, def: 100 }, c));
     if (m.type === 'roundrect') body.appendChild(fieldNum('Corner radius', m, 'radius', 0, 1000, 1));
     if (m.type === 'star' || m.type === 'polygon') body.appendChild(fieldNum('Points', m, 'points', 3, 48, 1));
     if (m.type === 'star') body.appendChild(fieldNum('Inner radius', m, 'inner', 0.05, 0.95, 0.01));
@@ -771,10 +801,10 @@ function penRows(c, m) {
   const smooth = { v: m.smooth !== false };
   return [
     el('div', { class: 'field-row' },
-      el('button', { class: `btn small ${drawing ? 'accent' : ''}`, title: drawing ? 'Stop adding points' : 'Click on the preview to add points to the end of the path', onclick: () => { state.penMask = drawing ? null : m.id; state.maskEdit = m.id; commit(); } }, drawing ? 'Finish path' : 'Add points'),
+      el('button', { class: `btn small ${drawing ? 'accent' : ''}`, title: drawing ? 'Stop adding points' : 'Click on the preview: on the outline to put a point there, elsewhere to add one at the end', onclick: () => { delete m.drawing; state.penMask = drawing ? null : m.id; state.maskEdit = m.id; commit(); } }, drawing ? 'Finish path' : 'Add points'),
       el('button', { class: `btn small ${keyed ? 'accent' : ''}`, title: 'Keyframe the path shape at the playhead (or remove the key here). Move points at other times to animate the cut-out.', onclick: () => { toggleKey(m.pts, lt); commit(); } }, icon('diamond', 13), keyed ? 'Path key here' : 'Key the path')),
     fieldBool('Smooth curve', smooth, 'v', () => { m.smooth = smooth.v; }),
-    el('div', { class: 'hint' }, `${n} point${n === 1 ? '' : 's'}${n < 3 ? ' (place at least 3)' : ''}. Drag a point on the preview to move it, Alt+click to remove it.${hasKeys(m.pts) ? ' Moving a point at another time adds a path key there.' : ''}`),
+    el('div', { class: 'hint' }, `${n} point${n === 1 ? '' : 's'}${n < 3 ? ' (place at least 3)' : ''}. Drag a point on the preview to move it, Alt+click to remove it, double-click the outline to add one there.${hasKeys(m.pts) ? ' Moving a point at another time adds a path key there.' : ''}`),
   ];
 }
 
@@ -857,11 +887,12 @@ function remapSection(c, m) {
     const t = lt(); const v = srcTime(c, t); const d = 0.5;
     const R = c.remap;
     const owner = R.k.filter((k) => k.t <= t + 1e-6).pop() || R.k[0]; // the stretch the playhead is in keeps its curve after the still
-    const curve = { e: owner.e || 'linear', b: owner.b && owner.b.slice(), p: owner.p && { ...owner.p } };
+    const curve = JSON.parse(JSON.stringify({ e: owner.e || 'linear', b: owner.b, p: owner.p, pts: owner.pts, from: owner.from }));
     forEachProp(c, (p) => { if (hasKeys(p)) p.k.forEach((k) => { if (k.t > t + 1e-6) k.t += d; }); });
     setKey(R, t, v); setKey(R, t + d, v);
-    const a = R.k[keyIndexAt(R, t)]; a.e = 'hold'; delete a.b; delete a.p;
-    const b = R.k[keyIndexAt(R, t + d)]; b.e = curve.e; if (curve.b) b.b = curve.b; else delete b.b; if (curve.p) b.p = curve.p; else delete b.p;
+    const a = R.k[keyIndexAt(R, t)]; a.e = 'hold';
+    const b = R.k[keyIndexAt(R, t + d)]; for (const key of [a, b]) for (const x of ['b', 'p', 'pts', 'from']) delete key[x];
+    Object.assign(b, curve);
     c.duration += d;
     commit();
   };
@@ -915,7 +946,7 @@ function smoothSection(c, m) {
 function renderAudio(c) {
   const m = media(c.mediaId);
   bodyEl.appendChild(sect('Audio',
-    ...propRow('Volume (%)', ensureProp(c, 'volume', 1), { min: 0, max: 200, step: 1, mul: 100, clamp: true }, c),
+    ...propRow('Volume (%)', ensureProp(c, 'volume', 1), { min: 0, max: 200, step: 1, mul: 100, clamp: true, def: 100 }, c),
     fieldNum('Fade in (s)', c, 'fadeIn', 0, Math.min(10, c.duration), 0.05),
     fieldNum('Fade out (s)', c, 'fadeOut', 0, Math.min(10, c.duration), 0.05),
     fieldBool('Mute', c, 'muted')));
@@ -984,14 +1015,15 @@ function beatSection(c, m) {
       // cross-check with the steady built-in finder: if the AI grid has off-beats or half/double tempo, use the steady one
       status.textContent = 'Checking the AI against the steady beat…';
       const steady = await analyzeBeats(await decodeMono(url), (p) => pct(0.6 + p * 0.4));
-      if (aiLooksOff(ai, steady)) { steady.aiFallback = true; return steady; }
-      return ai;
+      const best = chooseBeats(ai, steady);
+      if (best === steady) steady.aiFallback = true;
+      return best;
     })();
     beatJobs.set(m.id, job);
     try {
       const r = await job;
       m.beats = r; commit();
-      if (r.aiFallback) { delete r.aiFallback; toast(`The AI found an uneven beat, so the steady beat finder was used: ${r.times.length} beats at ${r.bpm} BPM. Untick "Check the AI" to keep the AI's beats.`, 'warn', 9000); }
+      if (r.aiFallback) { delete r.aiFallback; toast(`The AI's beat didn't fit the song, so the steady beat finder was used: ${r.times.length} beats at ${r.bpm} BPM. Untick "Check the AI" to keep the AI's beats.`, 'warn', 9000); }
       else toast(r.times.length ? `Found ${r.times.length} beats at ${r.bpm} BPM` : 'No steady beat found in this audio', r.times.length ? 'ok' : undefined);
     } catch (e) {
       toast(`Beat detection failed: ${String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').slice(0, 300)}`, 'error', 8000);
@@ -1018,6 +1050,7 @@ function beatSection(c, m) {
     el('div', { class: 'hint' }, 'Tap B along while the song plays (8 or more taps keep a long song in step), then Fill to repeat that tempo over the whole song. Alt+click on the clip adds or removes a beat at that spot.'));
   if (has) {
     const per = el('div', { class: 'seg' }, ...[3, 4].map((v) => el('button', { class: (bt.perBar || 4) === v ? 'active' : '', onclick: edit((b) => setPerBar(b, v)) }, `${v} beats`)));
+    rows.splice(rows.indexOf(status) + 1, 0, el('div', { class: 'field-row' }, el('button', { class: 'btn accent small', title: 'Make layers grow, shake, tilt or flash on the beats', disabled: !marks.length, onclick: () => openBeatLink(c) }, icon('wave', 14), 'Beat Link')));
     rows.push(
       el('div', { class: 'field-row' },
         btn('Half tempo', 'Keep every other beat: for when the in-between notes were marked too', edit(halfTempo), bt.times.length < 3),
@@ -1055,7 +1088,7 @@ function audioFxSections(c) {
   const num = (k) => {
     const [label, min, max, step, unit] = AFX_PARAMS[k];
     const name = unit && unit !== 'L / R' ? `${label} (${unit})` : label;
-    return AFX_KEYED.includes(k) ? propRow(name, ensureProp(fx, k, AFX_DEFAULTS[k]), { min, max, step }, c) : [fieldNum(name, fx, k, min, max, step)];
+    return AFX_KEYED.includes(k) ? propRow(name, ensureProp(fx, k, AFX_DEFAULTS[k]), { min, max, step, def: AFX_DEFAULTS[k] }, c) : [fieldNum(name, fx, k, min, max, step)];
   };
   const presetChips = el('div', { class: 'chips' },
     ...AFX_PRESETS.map(([name, vals]) => el('button', { class: 'chip', title: Object.entries(vals).map(([k, v]) => `${(AFX_PARAMS[k] || [k])[0]} ${v}`).join(', '), onclick: () => { c.audioFx = { ...AFX_DEFAULTS, followSpeed: fx.followSpeed, ...vals }; commit(); build(true); } }, name)),
@@ -1077,7 +1110,7 @@ function audioFxSections(c) {
 
 function renderText(c) {
   const t = c.text;
-  const ta = el('textarea', { value: t.content, rows: 3 });
+  const ta = el('textarea', { value: t.content, rows: 3, id: 'insp-text' });
   ta.value = t.content;
   ta.addEventListener('input', () => { t.content = ta.value; c.name = ta.value.split('\n')[0].slice(0, 24) || 'Text'; requestRender(); });
   ta.addEventListener('change', () => commit());
@@ -1137,9 +1170,10 @@ function previewCopyRows() {
 
 function renderDetails() {
   const P = state.project;
-  const fpsList = [24, 25, 30, 48, 50, 60, 90, 120];
+  const fpsList = [...FPS_LIST];
+  if (!fpsList.some((f) => Math.abs(f - P.fps) < 0.002)) fpsList.push(P.fps); else if (!fpsList.includes(P.fps)) fpsList[fpsList.findIndex((f) => Math.abs(f - P.fps) < 0.002)] = P.fps;
   if (!fpsList.includes(P.fps)) fpsList.push(P.fps); // a project made from a clip keeps the clip's rate (29.97 etc.)
-  const fpsOpts = fpsList.sort((a, b) => a - b).map((f) => [f, `${f} fps`]);
+  const fpsOpts = fpsList.sort((a, b) => a - b).map((f) => [f, `${+f.toFixed(3)} fps`]);
   const aspect = { a: P.aspect || '16:9' };
   const aspectOpts = Object.keys(ASPECTS).map((k) => [k, k]);
   if (aspect.a === 'custom') aspectOpts.push(['custom', `Clip size (${P.width}×${P.height})`]);
@@ -1160,7 +1194,7 @@ function renderDetails() {
           ? el('a', { class: 'v link', title: `${state.filePath}\n(click to show in its folder)`, onclick: () => window.api.reveal(state.filePath) }, state.filePath.split(/[\\/]/).pop())
           : el('span', { class: 'v' }, '—'),
         el('span', { class: 'k' }, 'Canvas'), el('span', { class: 'v' }, `${P.width} × ${P.height}`),
-        el('span', { class: 'k' }, 'Media'), el('span', { class: 'v' }, `${P.media.length} ${P.media.length === 1 ? 'item' : 'items'}`))),
+        el('span', { class: 'k' }, 'Media'), el('span', { class: 'v' }, ((n) => `${n} ${n === 1 ? 'item' : 'items'}`)(P.media.filter((m) => !isGenerated(m)).length)))),
     sect('Canvas',
       fieldSelect('Aspect ratio', aspect, 'a', aspectOpts, changeAspect),
       fieldSelect('Frame rate', P, 'fps', fpsOpts),
@@ -1179,7 +1213,7 @@ function renderDetails() {
     sect('Editor',
       fieldSelect('Slider speed', sens, 'v', SLIDER_SENS, () => { sliderPrefs.sens = Number(sens.v); }),
       ((d) => fieldSelect('Ruler direction', d, 'v', [['dial', 'Drag left to raise (like a dial, Alight Motion)'], ['push', 'Drag right to raise (like the value boxes)']], () => { sliderPrefs.dir = d.v; }))({ v: sliderPrefs.dir }),
-      ((g) => fieldSelect('Grouping a layer with an outside parent', g, 'v', [['bake', 'Keep its motion, drop the link'], ['bring', 'Bring the parent into the group']], () => localStorage.setItem('mixtape.groupParents', g.v)))({ v: localStorage.getItem('mixtape.groupParents') || 'bake' }),
+      ((g) => fieldSelect('Grouping a layer with an outside parent', g, 'v', [['bake', 'Copy its motion into the group'], ['bring', 'Move the parent into the group']], () => localStorage.setItem('mixtape.groupParents', g.v)))({ v: localStorage.getItem('mixtape.groupParents') || 'bake' }),
       ((t) => fieldSelect('Selecting another layer', t, 'v', [['last', 'Keep the inspector tab you used last'], ['basic', 'Open Basic for a different kind of layer']], () => localStorage.setItem('mixtape.inspTab', t.v)))({ v: localStorage.getItem('mixtape.inspTab') || 'last' }),      fieldSelect('Picture length', mediaPrefs, 'picLen', [['bar', 'Until the next bar start'], ['beat', 'Until the next beat'], ['5', '5 seconds']], saveMediaPrefs),
       fieldSelect('New pictures', mediaPrefs, 'fitImage', [['fit', 'Fit inside the canvas'], ['fill', 'Fill the canvas']], saveMediaPrefs),
       fieldSelect('New videos', mediaPrefs, 'fitVideo', [['fit', 'Fit inside the canvas'], ['fill', 'Fill the canvas']], saveMediaPrefs),      fieldBool('Ripple edits', rip, 'v', () => setRipple(rip.v)),      fieldBool('Pause returns to start', ret, 'v', () => setReturnOnStop(ret.v)),      ((em) => fieldSelect('Scrub past the edge', em, 'v', [['jump', 'Jump 75% of the view'], ['smooth', 'Scroll smoothly']], () => setEdgeMode(em.v)))({ v: edgeMode() }),      gpuLine()),

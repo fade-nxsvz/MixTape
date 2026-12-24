@@ -49,7 +49,7 @@ export const ANIMS = {
   zoomIn: 'Zoom in', zoomOut: 'Zoom out', pop: 'Pop', spin: 'Spin', bounce: 'Bounce', rise: 'Rise', drop: 'Drop',
   wipeLeft: 'Wipe left', wipeRight: 'Wipe right', wipeUp: 'Wipe up', wipeDown: 'Wipe down', blur: 'Blur', flipX: 'Flip (squash)',
   flip3dH: 'Flip 3D sideways', flip3dV: 'Flip 3D up', flipOver: 'Flip over',
-  flash: 'Flash', expPunch: 'Exposure punch', lensWarp: 'Lens warp', zoomPunch: 'Zoom punch', zoomPunchHard: 'Zoom punch (no fade)', swing: 'Swing in', roll: 'Roll 180°',
+  flash: 'Flash', expPunch: 'Exposure punch', lensWarp: 'Lens warp', zoomPunchHard: 'Zoom punch', zoomPunch: 'Zoom punch (fades in from nothing)', swing: 'Swing in', roll: 'Roll 180°',
   shake: 'Shake', shakeHit: 'Impact shake', springUp: 'Spring up', whipLeft: 'Whip left', whipRight: 'Whip right', glitch: 'Glitch',
   typewriter: 'Typewriter (text)',
 };

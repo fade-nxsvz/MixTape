@@ -1,9 +1,9 @@
 // Timeline: tracks, clips (move / trim / snap / cross-track), ruler, playhead, keyframe markers, waveforms.
-import { state, on, emit, commit, select, findClip, media, fits, addTrack, projectDuration, splitClip, duplicateClip, removeClip, undo, redo, selectedClip, trackTypeFor, ctxTracks, ctxOffset, ctxGroups, ctxGroup, enterGroup, exitGroup, selection, trimGroupContents } from './state.js';
+import { state, on, emit, commit, select, findClip, media, fits, addTrack, projectDuration, splitClip, duplicateClip, removeClip, undo, redo, selectedClip, trackTypeFor, ctxTracks, ctxOffset, ctxGroups, ctxGroup, enterGroup, exitGroup, selection, slideGroupContents } from './state.js';
 import { openClipMenu } from './clipmenu.js';
 import { toggleGraph } from './grapheditor.js';
 import { el, icon, clamp, debounce } from './util.js';
-import { keyTimes, forEachProp, shiftKeys, keySnapshot, scaleKeys, remapped, retimeContents, followShift } from './keyframes.js';
+import { keyTimes, keyIndexAt, toggleKey, forEachProp, shiftKeys, keySnapshot, scaleKeys, remapped, retimeContents, followShift } from './keyframes.js';
 import { volumeAt } from './audiofx.js';
 import { seek, pause, requestRender } from './player.js';
 import { getPeaks, loadPeaks, addMediaClip, importPaths } from './media.js';
@@ -118,6 +118,10 @@ export function initTimeline() {
   });
   on('ctx', () => { render(); renderCrumbs(); });
   on('theme', () => { render(); drawRuler(); drawOverview(); });
+  // a click anywhere else, another layer or a moved playhead lets go of the clicked keyframe
+  window.addEventListener('pointerdown', (e) => { if (pickedKey && !(e.target.closest && e.target.closest('.kfm, #tl-toolbar'))) unpickKey(); }, true);
+  const checkKey = () => { if (!pickedKey) return; const f = findClip(pickedKey.id); if (!f || state.sel !== pickedKey.id || Math.abs(f.offset + f.clip.start + pickedKey.t - state.time) > 0.5 / state.project.fps) unpickKey(); };
+  on('select', checkKey); on('time', checkKey);
   let lastT = -1;
   on('time', () => { updatePlayhead(); if (!scrubbing && state.time !== lastT) followPlayhead(); lastT = state.time; });
   scrollEl.addEventListener('scroll', () => { headsEl.scrollTop = scrollEl.scrollTop; drawRuler(); drawOverview(); });
@@ -188,15 +192,20 @@ export function initTimeline() {
   boxSelect();
 
   // drop from library / OS
-  tracksEl.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; markDrop(e.clientY); });
-  tracksEl.addEventListener('dragleave', () => clearDropMarks());
-  tracksEl.addEventListener('drop', async (e) => {
+  // (the whole timeline takes a drop, also the empty space under the tracks)
+  innerEl.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; markDrop(e.clientY); });
+  innerEl.addEventListener('dragleave', () => clearDropMarks());
+  innerEl.addEventListener('drop', async (e) => {
     e.preventDefault();
     e.stopPropagation();
     clearDropMarks();
     const r = innerEl.getBoundingClientRect();
-    const t = Math.max(0, frameSnap((e.clientX - r.left - PAD) / state.zoom) - ctxOffset());
+    // a start near an edge, a beat or the playhead snaps to it, as when a clip is moved
+    const raw = (e.clientX - r.left - PAD) / state.zoom; const near = snapEdge([raw], snapPoints(null));
+    const t = Math.max(0, (near.at !== null ? near.at : frameSnap(raw)) - ctxOffset());
     const row = rowAt(e.clientY);
+    const transId = e.dataTransfer.getData('application/x-mixtape-transition');
+    if (transId) { const { dropTransition } = await import('./transui.js'); dropTransition(transId, t, row && row.track); return; }
     const presetId = e.dataTransfer.getData('application/x-mixtape-preset');
     if (presetId) { const { insertPresetById } = await import('./userpresets.js'); insertPresetById(presetId, t, row && row.track ? row.track.id : undefined); return; }
     const id = e.dataTransfer.getData('application/x-mixtape-media');
@@ -207,9 +216,10 @@ export function initTimeline() {
     else if (e.dataTransfer.files.length) list = await importPaths([...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean));
     let at = t;
     for (const m of list) {
-      const c = addMediaClip(m, at, row && row.track ? row.track.id : undefined);
+      const c = addMediaClip(m, at, row && row.track ? row.track.id : undefined, false);
       at = c.start + c.duration;
     }
+    if (list.length) commit(); // all of them are one step for Undo
   });
 }
 
@@ -373,7 +383,14 @@ export function splitDelete(side) {
   let head = Infinity; // with ripple, Q leaves the playhead at the clip's new start
   for (const c of cutTargets()) {
     const local = state.time - offsetOf(c) - c.start;
-    if (local < fr - 1e-6 || local > c.duration - fr + 1e-6) continue;
+    if (local < fr - 1e-6 || local > c.duration - fr + 1e-6) {
+      // right after a split the playhead stands on the cut: W takes the piece after it, Q the piece before it
+      const tr = findClip(c.id).track; const edge = Math.abs(local - c.duration) < fr; const twin = tr.clips.find((x) => x !== c && x.kind === c.kind && x.mediaId === c.mediaId && x.name === c.name && Math.abs(x.start - c.start - c.duration) < 1e-3);
+      const gone = edge && twin && (side === 'right' ? twin : c); if (!gone) continue;
+      const end = gone.start + gone.duration; removeClip(gone.id); if (ripple) { pullBack(tr, end, gone.duration); if (gone === c) head = Math.min(head, offsetOf(twin) + twin.start); }
+      if (gone === c) select(twin.id);
+      any = true; continue;
+    }
     const track = ripple ? findClip(c.id)?.track : null;
     const end0 = c.start + c.duration;
     if (side === 'left') {
@@ -382,10 +399,9 @@ export function splitDelete(side) {
       c.start += local; c.duration = dur - local;
       c.animIn = { type: 'none', dur: c.animIn.dur }; c.fadeIn = 0;
       forEachProp(c, (p) => shiftKeys(p, -local));
-      if (c.kind === 'group') trimGroupContents(c, local, dur);
+      if (c.kind === 'group') slideGroupContents(c, local);
       if (track) { c.start -= local; pullBack(track, end0, local, c); head = Math.min(head, offsetOf(c) + c.start); }
     } else {
-      if (c.kind === 'group') trimGroupContents(c, 0, local);
       const cut = c.duration - local;
       c.duration = local;
       c.animOut = { type: 'none', dur: c.animOut.dur }; c.fadeOut = 0;
@@ -399,9 +415,8 @@ export function splitDelete(side) {
   }
 }
 export function splitSelected() {
-  const c = selectedClip();
-  const targets = c ? [c] : [];
-  if (!c) { // split everything under the playhead
+  const targets = selection().map((id) => findClip(id)).filter((f) => !f.track.locked).map((f) => f.clip);
+  if (!state.sel) { // split everything under the playhead
     const O = ctxOffset();
     for (const tr of ctxTracks()) for (const x of tr.clips) if (state.time - O > x.start && state.time - O < x.start + x.duration && !tr.locked) targets.push(x);
   }
@@ -410,6 +425,11 @@ export function splitSelected() {
   if (any) commit();
 }
 export function deleteSelected() {
+  if (pickedKey) { // a keyframe clicked on the timeline goes before its layer
+    const { id, t } = pickedKey; const f = findClip(id); pickedKey = null;
+    if (f && !f.track.locked) { forEachProp(f.clip, (p) => { if (keyIndexAt(p, t) >= 0) toggleKey(p, t); }); commit(); }
+    return;
+  }
   const found = selection().map((id) => findClip(id)).filter((f) => f && !f.track.locked);
   if (!found.length) return;
   const ripple = rippleOn();
@@ -433,7 +453,14 @@ export function jumpBeat(dir) {
   const t = dir > 0 ? pts.find((x) => x > now + eps) : pts.reverse().find((x) => x < now - eps);
   if (t !== undefined) { pause(); seek(t); }
 }
-export function duplicateSelected() { if (!state.sel) return; const c = duplicateClip(state.sel); if (c) { select(c.id); commit(); } }
+export function duplicateSelected() {
+  // several layers are copied as one block after the last of them, and links between them go to the copies
+  const from = selection().map((id) => findClip(id).clip); if (!from.length) return;
+  const by = Math.max(...from.map((c) => c.start + c.duration)) - Math.min(...from.map((c) => c.start));
+  const made = from.map((c) => duplicateClip(c.id, by));
+  from.forEach((c, i) => { const p = from.findIndex((x) => x.id === c.parent); if (p >= 0) { made[i].parent = made[p].id; if (c.parentBase) made[i].parentBase = structuredClone(c.parentBase); } });
+  select(null); made.forEach((c) => select(c.id, true)); commit();
+}
 export function jumpKey(dir) {
   const c = selectedClip();
   if (!c) return;
@@ -506,7 +533,7 @@ function renderHeads() {
   if (!state.project) return;
   headsEl.innerHTML = '';
   ctxTracks().forEach((tr) => headsEl.appendChild(headEl(tr)));
-  headsEl.appendChild(el('div', { style: { height: '60px' } }));
+  headsEl.appendChild(el('div', { style: { height: '120px', flex: 'none' } })); // more than the space under the tracks, so both columns scroll as far
   headsEl.scrollTop = scrollEl.scrollTop;
 }
 
@@ -594,10 +621,12 @@ function keyMarkers(c, node) {
   if (after.length) node.appendChild(keyMarker(c, node, after, Math.min(...after), 'after'));
   if (before.length) node.appendChild(keyMarker(c, node, before, Math.max(...before), 'before'));
 }
+let pickedKey = null; // { id, t }: the keyframe clicked last, which Delete removes
+function unpickKey() { pickedKey = null; tracksEl.querySelectorAll('.kfm.picked').forEach((n) => n.classList.remove('picked')); }
 function keyMarker(c, node, group, anchor, side) {
   const posOf = (t) => (side === 'after' ? Math.max(0, c.duration * state.zoom - 9) : side === 'before' ? 9 : t * state.zoom);
-  const n = el('div', { class: `kfm ${side ? 'out' : ''}`, style: { left: `${posOf(anchor)}px` },
-    title: side ? `${group.length} keyframe${group.length > 1 ? 's' : ''} ${side === 'after' ? 'past the end' : 'before the start'} of this layer. Drag in to use ${group.length > 1 ? 'them' : 'it'} again.` : 'Keyframe: drag to move it (Alt: off the frame grid), click to jump to it' });
+  const n = el('div', { class: `kfm ${side ? 'out' : ''} ${!side && pickedKey && pickedKey.id === c.id && Math.abs(pickedKey.t - anchor) < 1e-3 ? 'picked' : ''}`, style: { left: `${posOf(anchor)}px` },
+    title: side ? `${group.length} keyframe${group.length > 1 ? 's' : ''} ${side === 'after' ? 'past the end' : 'before the start'} of this layer. Drag in to use ${group.length > 1 ? 'them' : 'it'} again.` : 'Keyframe: drag to move it (Alt: off the frame grid), click to jump to it, then Delete removes it' });
   n.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     e.stopPropagation(); e.preventDefault();
@@ -632,7 +661,9 @@ function keyMarker(c, node, group, anchor, side) {
       auto.stop();
       n.removeEventListener('pointermove', mv); n.removeEventListener('pointerup', up);
       if (moved) { if (Math.abs(shift) > 1e-9) commit(); return; }
-      if (!side) seek(Math.max(0, offsetOf(c) + c.start + anchor));
+      if (side) return;
+      seek(Math.max(0, offsetOf(c) + c.start + anchor));
+      unpickKey(); pickedKey = { id: c.id, t: anchor }; n.classList.add('picked');
     };
     n.addEventListener('pointermove', mv); n.addEventListener('pointerup', up);
   });
@@ -698,6 +729,12 @@ function drawRuler() {
   const minor = major / 5;
   const t0 = Math.max(0, Math.floor((sl - PAD) / z / minor) * minor);
   const t1 = (sl + w - PAD) / z;
+  const marks = state.project && state.project.marks;
+  if (marks) { // the part to export
+    const x0 = clamp('in' in marks ? tx(marks.in) - sl : -9, -9, w + 9); const x1 = clamp('out' in marks ? tx(marks.out) - sl : w + 9, -9, w + 9);
+    g.fillStyle = tok('--accent'); g.globalAlpha = 0.22; g.fillRect(x0, 0, x1 - x0, h); g.globalAlpha = 1;
+    g.fillRect(x0, 0, 2, h); g.fillRect(x0, 0, 7, 3); g.fillRect(x1 - 2, 0, 2, h); g.fillRect(x1 - 7, 0, 7, 3);
+  }
   g.strokeStyle = tok('--ruler-tick-major'); g.fillStyle = tok('--muted'); g.font = `10px ${tok('--mono')}`; g.lineWidth = 1;
   g.beginPath();
   for (let t = t0; t <= t1 + minor; t += minor) {
@@ -751,20 +788,23 @@ function rowAt(clientY) {
 function clearDropMarks() { tracksEl.querySelectorAll('.drop-target').forEach((n) => n.classList.remove('drop-target')); }
 function markDrop(y) { clearDropMarks(); const r = rowAt(y); if (r && r.node) r.node.classList.add('drop-target'); }
 
-function snapPoints(excludeId) {
+// exclude: a clip id or a list of them (what is being dragged)
+function snapPoints(exclude) {
+  const skip = [].concat(exclude);
   const O = ctxOffset(); const g = ctxGroup();
   const pts = [O, state.time];
   if (g) pts.push(O + g.duration);
-  for (const tr of ctxTracks()) for (const c of tr.clips) if (c.id !== excludeId) pts.push(O + c.start, O + c.start + c.duration);
-  return pts.concat(beatSnapPoints(excludeId));
+  for (const tr of ctxTracks()) for (const c of tr.clips) if (!skip.includes(c.id)) pts.push(O + c.start, O + c.start + c.duration);
+  return pts.concat(beatSnapPoints(skip));
 }
 // Detected beats of the clips on screen, in timeline seconds.
-function beatSnapPoints(excludeId) {
+function beatSnapPoints(exclude) {
+  const skip = [].concat(exclude);
   const O = ctxOffset(); const pts = [];
   for (const tr of ctxTracks()) {
     if (tr.muted) continue;
     for (const c of tr.clips) {
-      const m = c.id !== excludeId && c.mediaId ? media(c.mediaId) : null;
+      const m = !skip.includes(c.id) && c.mediaId ? media(c.mediaId) : null;
       if (m && m.beats) for (const b of beatMarks(c, m.beats)) pts.push(O + c.start + b.t);
     }
   }
@@ -790,7 +830,10 @@ function onClipDown(e, c, mode) {
   if (e.ctrlKey || e.shiftKey) { select(c.id, true); return; }
   // With this layer's Speed tab open, dragging an end changes the speed to fit instead of trimming
   const retime = mode !== 'move' && state.inspTab === 'speed' && state.sel === c.id && c.kind !== 'camera';
-  if (!state.multi.includes(c.id) || state.sel !== c.id) select(c.id);
+  // one of several selected layers: they stay selected and the drag is for all of them; a click without a drag picks this one
+  const ids = selection(); const many = ids.length > 1 && ids.includes(c.id);
+  if (!many) select(c.id);
+  else if (state.sel !== c.id) { state.multi = ids.filter((id) => id !== c.id); state.sel = c.id; emit('select', c.id); }
   const f = findClip(c.id);
   const O = ctxOffset();
   if (!f || f.track.locked) return;
@@ -820,7 +863,11 @@ function onClipDown(e, c, mode) {
   const m = c.mediaId ? media(c.mediaId) : null;
   const srcMax = m && (c.kind === 'video' || c.kind === 'audio') ? m.duration : Infinity;
   const minDur = 1 / state.project.fps;
-  const pts = snapPoints(c.id);
+  const mates = mode === 'move' && many ? ids.map((id) => findClip(id)).filter((o) => o.clip !== c && !o.track.locked && o.tracks === f.tracks)
+    .map((o) => ({ c: o.clip, track: o.track, start: o.clip.start, node: tracksEl.querySelector(`.clip[data-clip="${o.clip.id}"]`) })) : [];
+  // the earliest of them stops at 0; in a group whose start was cut a layer may begin before that, and stays there
+  const lo = orig.start - Math.max(0, Math.min(orig.start, ...mates.map((m) => m.start)));
+  const pts = snapPoints([c.id, ...mates.map((m) => m.c.id)]);
   const type = trackTypeFor(c);
   let moved = false;
   let dropRow = null;
@@ -833,22 +880,23 @@ function onClipDown(e, c, mode) {
     node.classList.add('dragging');
     const dx = (ev.clientX - x0 + scrollEl.scrollLeft - sl0) / state.zoom;
     if (mode === 'move') {
-      let ns = frameSnap(Math.max(0, orig.start + dx) + O);
+      let ns = frameSnap(Math.max(lo, orig.start + dx) + O);
       const s = snapEdge([ns, ns + orig.duration], pts);
-      ns = Math.max(0, ns + s.d - O);
+      ns = Math.max(lo, ns + s.d - O);
       showSnap(s.at);
       c.start = ns;
-      const r = rowAt(ev.clientY);
+      for (const m of mates) { m.c.start = m.start + ns - orig.start; if (m.node) m.node.style.left = `${tx(O + m.c.start)}px`; }
+      const r = mates.length ? null : rowAt(ev.clientY); // several layers move in time only, each on its own track
       clearDropMarks();
       dropRow = null;
       if (r && ((r.track && r.track.type === type && !r.track.locked) || r.newType === type)) { dropRow = r; if (r.node && r.track !== f.track) r.node.classList.add('drop-target'); }
-      node.style.transform = `translateY(${ev.clientY - y0}px)`;
+      if (!mates.length) node.style.transform = `translateY(${ev.clientY - y0}px)`;
     } else if (retime) {
       const end = orig.start + orig.duration;
       if (mode === 'l') {
         let ns = frameSnap(orig.start + dx + O);
         const s = snapEdge([ns], pts); ns += s.d - O; showSnap(s.at);
-        const nd = setDur(end - Math.max(0, ns));
+        const nd = setDur(end - Math.max(Math.min(0, orig.start), ns));
         c.start = end - nd;
       } else {
         let ne = frameSnap(end + dx + O);
@@ -858,10 +906,11 @@ function onClipDown(e, c, mode) {
     } else if (mode === 'l') {
       let ns = frameSnap(orig.start + dx + O);
       const s = snapEdge([ns], pts); ns += s.d - O; showSnap(s.at);
-      ns = Math.max(ns, 0, remapped(c) ? 0 : orig.start - orig.in / c.speed); // remapped: before the first key the first frame holds
+      ns = Math.max(ns, Math.min(0, orig.start), remapped(c) ? -Infinity : orig.start - orig.in / c.speed); // remapped: before the first key the first frame holds
       ns = Math.min(ns, orig.start + orig.duration - minDur);
       c.in = orig.in + (ns - orig.start) * c.speed;
       c.duration = orig.duration - (ns - orig.start);
+      if (c.kind === 'group' && !c.manga) slideGroupContents(c, ns - c.start); // what is inside stays where it is
       c.start = ns;
     } else {
       let ne = frameSnap(orig.start + orig.duration + dx + O);
@@ -880,8 +929,22 @@ function onClipDown(e, c, mode) {
     clearDropMarks();
     node.classList.remove('dragging');
     node.style.transform = '';
-    if (!moved) return;
-    if (mode === 'move') {
+    if (!moved) { if (many) select(c.id); return; }
+    // trimming one of several selected layers trims the same edge of the others by as much
+    if (mode !== 'move' && !retime && selection().includes(c.id)) for (const id of selection()) {
+      const o = findClip(id); if (!o || id === c.id || o.track.locked) continue; const x = o.clip; const xm = x.mediaId && x.kind !== 'image' ? media(x.mediaId) : null; const cuts = xm || x.kind === 'group';
+      if (mode === 'r') { let d = c.duration - orig.duration; const max = xm && !remapped(x) ? (xm.duration - x.in) / (x.speed || 1) : Infinity; const next = Math.min(...o.track.clips.filter((y) => y.start >= x.start + x.duration - 1e-6).map((y) => y.start), Infinity); d = Math.min(d, max - x.duration, next - x.start - x.duration); x.duration = Math.max(minDur, x.duration + d); }
+      else { let d = c.start - orig.start; const prev = Math.max(...o.track.clips.filter((y) => y !== x && y.start < x.start).map((y) => y.start + y.duration), Math.min(0, x.start)); d = Math.max(d, prev - x.start, cuts && !remapped(x) ? -(x.in || 0) / (x.speed || 1) : -Infinity); d = Math.min(d, x.duration - minDur); x.start += d; x.duration -= d; x.in = (x.in || 0) + (cuts ? d * (x.speed || 1) : 0); if (x.kind === 'group' && !x.manga) slideGroupContents(x, d); forEachProp(x, (p) => shiftKeys(p, -d)); }
+    }
+    if (mates.length) {
+      const all = [{ c, track: f.track }, ...mates]; const over = new Map(); // track -> the new one above it for what no longer fits
+      all.forEach((m) => m.track.clips.splice(m.track.clips.indexOf(m.c), 1));
+      for (const m of all) {
+        let dest = m.track;
+        if (!fits(dest, m.c.start, m.c.duration)) { dest = over.get(m.track) || addTrack(m.track.type, f.tracks.indexOf(m.track), f.tracks); over.set(m.track, dest); }
+        dest.clips.push(m.c); dest.clips.sort((a, b) => a.start - b.start);
+      }
+    } else if (mode === 'move') {
       const tracks = f.tracks;
       let dest = f.track;
       if (dropRow) {

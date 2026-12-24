@@ -8,7 +8,7 @@ import { FILTERS, TEXT_PRESETS } from './presets.js';
 import { renderTransitions, renderLooks } from './transui.js';
 import { SHAPE_LIST, SHAPE_DEFAULTS, shapeD } from './shapes.js';
 import { openPresetExport, importPack, locateMedia } from './packs.js';
-import { listPresets, insertPreset, deletePreset, promptSavePreset, presetGroup, saveCurvePreset, askText, refreshThumb } from './userpresets.js';
+import { listPresets, insertPreset, applyPresetLook, deletePreset, promptSavePreset, presetGroup, saveCurvePreset, askText, refreshThumb } from './userpresets.js';
 import { importDialog, importPaths, addMediaClip, removeMedia } from './media.js';
 import { applyEffect, applyFilter, addTextClip, addShapeClip, addSolid, addAdjustment, addNull, addEmptyGroup, addCamera } from './ops.js';
 import { groupSelection, parentSelectionToNewNull } from './clipmenu.js';
@@ -99,6 +99,7 @@ function applyFilterBox() {
 }
 
 export function showTab(id, sub, { keepClosed = false } = {}) {
+  if (ui.tab !== id && filterEl && filterEl.value) { filterEl.value = ''; applyFilterBox(); }
   ui.tab = id;
   if (sub) ui.sub[id] = sub;
   tabsEl.querySelectorAll('.lib-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === id));
@@ -269,7 +270,7 @@ function renderText(root) {
         background: s.bg ? 'rgba(0,0,0,.65)' : '', padding: s.bg ? '2px 6px' : '', borderRadius: '4px', // content colour
       },
     }, p.name === 'Default' ? 'Text' : (s.content || p.name).slice(0, 9));
-    grid.appendChild(el('div', { class: 'tile', onclick: () => addTextClip(p) }, el('div', { class: 'tprev' }, sample), el('div', { class: 'tname' }, p.name)));
+    grid.appendChild(el('div', { class: 'tile', onclick: async () => { addTextClip(p); (await import('./inspector.js')).openInspTab('text'); } }, el('div', { class: 'tprev' }, sample), el('div', { class: 'tname' }, p.name)));
   });
   root.appendChild(grid);
 }
@@ -363,6 +364,7 @@ async function renderPresets(root) {
       if (window.confirm(`Delete the preset "${p.name}"? The file goes to the Recycle Bin.`)) await deletePreset(p.id);
     } }, icon('trash', 13));
     prev.appendChild(del);
+    if (sub !== 'Audio') prev.appendChild(el('button', { class: 'madd look', title: 'Put its look on the selected layers: effects, animations, colours and text style, not its position or contents', onclick: (e) => { e.stopPropagation(); applyPresetLook(p); } }, icon('effects', 13)));
     const tile = el('div', { class: 'tile', draggable: 'true', title: p.name, onclick: () => insertPreset(p) }, prev, el('div', { class: 'tname' }, p.name));
     tile.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-mixtape-preset', p.id); e.dataTransfer.effectAllowed = 'copy'; });
     grid.appendChild(tile);

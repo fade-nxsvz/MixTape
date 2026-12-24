@@ -124,7 +124,7 @@ export function passesOf(def) {
 // Fragment source with uniform declarations for the effect's params.
 export function fragSource(def, pass) {
   const decl = def.params.map((p) => {
-    if (p.t === 'str' || p.t === 'l' || p.t === 'sec') return '';
+    if (['str', 'l', 'sec', 'cv', 'file'].includes(p.t)) return '';
     if (p.t === 'c') return `uniform vec4 p_${p.k};`;
     if (p.t === 'p') return `uniform vec2 p_${p.k};`;
     return `uniform float p_${p.k};`;
@@ -150,7 +150,7 @@ function evalList(list, fx, lt) {
     let v = st === undefined ? pd.d : evalProp(st, lt);
     if (pd.t === 'f' || pd.t === 's') v = Number(v ?? pd.d) || 0;
     else if (pd.t === 'b') v = !!v;
-    else if (pd.t === 'c' || pd.t === 'p') v = Array.isArray(v) ? v : pd.d;
+    else if (pd.t === 'c' || pd.t === 'p' || pd.t === 'cv') v = Array.isArray(v) ? v : pd.d;
     else v = v == null ? '' : String(v);
     P[pd.k] = v;
   }

@@ -90,10 +90,12 @@ export function kindOfPath(p) {
 }
 
 let toastTimer = null;
-export function toast(msg, kind = 'info', ms = 3200) {
+// action: { label, run }: a button in the message, for example Undo
+export function toast(msg, kind = 'info', ms = 3200, action = null) {
   const t = document.getElementById('toast');
   if (!t) return;
   t.textContent = msg;
+  if (action) { const b = document.createElement('button'); b.className = 'btn small'; b.textContent = action.label; b.onclick = () => { t.className = 'toast'; action.run(); }; t.append(' ', b); }
   t.className = `toast show ${kind}`;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.className = 'toast'; }, ms);

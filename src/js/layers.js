@@ -1,6 +1,7 @@
 // Layer structure: parenting (any layer or a null as parent), groups (nested timelines) and the null / group factories.
 import { state, findClip, ctxTracks, ctxOffset, walkClips, makeClip, newTrack, placeClip, trimGroupContents, isVisualKind } from './state.js';
-import { worldOf, parentMatrix, layerSizes, mul, inv, Tm } from './xform.js';
+import { worldOf, parentMatrix, layerSizes, enabledFx, mul, inv, Tm } from './xform.js';
+import { EFFECT_MAP } from './effects.js';
 import { bakeMatrix } from './links.js';
 import { evalProp } from './keyframes.js';
 import { deepClone } from './util.js';
@@ -60,6 +61,20 @@ export function makeGroup(start, duration = 5, tracks) {
   return makeClip('group', { name: `Group ${n}`, start: start ?? Math.max(0, state.time - ctxOffset()), duration, extra: { tracks: tracks || [newTrack('visual', true)] } });
 }
 
+// A stand-in for a parent on the other side of a group's edge: a null with the same movement. made: parent id -> copy
+function motionCopy(par, find, made) {
+  if (made.has(par.id)) return made.get(par.id);
+  const n = makeClip('null', { name: `${par.name || 'Parent'} (motion)`, start: par.start, duration: par.duration });
+  n.transform = deepClone(par.transform); n.transform.opacity = { v: 100, k: [] };
+  n.fit = par.fit; n.animIn = deepClone(par.animIn); n.animOut = deepClone(par.animOut);
+  n.effects = deepClone(enabledFx(par).filter((fx) => EFFECT_MAP[fx.type].xform));
+  made.set(par.id, n);
+  const up = par.parent && find(par.parent); if (up) n.parent = motionCopy(up, find, made).id;
+  return n;
+}
+const moves = (c, find, n = 0) => !!c && n < 32 && (Object.entries(c.transform).some(([k, p]) => k !== 'opacity' && p.k && p.k.length) || enabledFx(c).some((fx) => EFFECT_MAP[fx.type].xform)
+  || [c.animIn, c.animOut].some((a) => a && a.type !== 'none') || moves(c.parent && find(c.parent), find, n + 1));
+
 // ---------- group / ungroup ----------
 // Put clips (all in the timeline being edited) into a new group. Returns the group or null.
 export function groupClips(ids) {
@@ -80,9 +95,18 @@ export function groupClips(ids) {
     }
   }
   const set = new Set(picks.map((p) => p.c.id));
-  // links that would cross the group boundary are baked so nothing moves
-  walkClips((c) => { if (c.parent && set.has(c.id) !== set.has(c.parent) && tracks.some((t) => t.clips.includes(c))) clearParent(c); });
-  const start = Math.min(...picks.map((p) => p.c.start));
+  // A link that would cross the group's edge: a parent that moves is copied to the child's side, one that stands still is
+  // folded into the child. Either way nothing changes on screen.
+  const here = tracks.flatMap((t) => t.clips); const find = (id) => here.find((c) => c.id === id);
+  const inside = new Map(); const outside = new Map();
+  for (const c of here) {
+    if (!c.parent || set.has(c.id) === set.has(c.parent)) continue;
+    const par = find(c.parent); if (!par) continue;
+    if (moves(par, find)) c.parent = motionCopy(par, find, set.has(c.id) ? inside : outside).id; else clearParent(c);
+  }
+  for (const n of outside.values()) { const nt = newTrack('visual'); nt.clips.push(n); tracks.unshift(nt); }
+  // copied parents count for the start, so their own time still begins where it did
+  const start = Math.min(...picks.map((p) => p.c.start), ...[...inside.values()].map((c) => c.start));
   const end = Math.max(...picks.map((p) => p.c.start + p.c.duration));
   const byTrack = new Map();
   for (const p of picks) { if (!byTrack.has(p.t)) byTrack.set(p.t, []); byTrack.get(p.t).push(p.c); }
@@ -93,6 +117,7 @@ export function groupClips(ids) {
     for (const c of byTrack.get(t)) { t.clips.splice(t.clips.indexOf(c), 1); c.start -= start; nt.clips.push(c); }
     inner.push(nt);
   }
+  for (const n of inside.values()) { n.start -= start; const nt = newTrack('visual'); nt.clips.push(n); inner.unshift(nt); }
   const g = makeGroup(start, end - start, inner);
   const top = picks.reduce((a, p) => (p.ti < a.ti ? p : a), picks[0]).t;
   placeClip(g, top.id, tracks);

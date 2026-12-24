@@ -5,9 +5,10 @@ import { BLEND_MODES } from './presets.js';
 import { hexToRgba, clamp } from './util.js';
 import * as SRC from './sources.js';
 import { S3D, loadS3D, followsTimelineCam } from './scene3dhook.js';
-import { I, mul, apply } from './mat.js';
-import { enabledFx, layerMatrix, parentMatrix, boxPoint, layerSizes } from './xform.js';
+import { I, mul, inv, apply } from './mat.js';
+import { enabledFx, layerMatrix, parentMatrix, boxPoint, layerSizes, isIdentity } from './xform.js';
 import { activeMasks, drawMaskCanvas, matteSources, MATTE_INDEX } from './masks.js';
+import { shownLive } from './live.js';
 import { activeCamera, cameraAt, layerPoint3D, projectPoint, layerDepth } from './cam3d.js';
 
 const VS = `#version 300 es
@@ -102,6 +103,13 @@ void main(){
   o = u_opaque > .5 ? vec4(c.rgb, 1.) : c;
 }`;
 
+// An adjustment layer moved by a Move & Transform effect: the picture below through the inverse matrix, mirrored past
+// its edges so no gap opens (from just inside them: footage often has a dark line at its very edge). u_a, u_b: the rows of the inverse, in project px from the centre (y down).
+const MOVE_FS = `#version 300 es
+precision highp float; uniform sampler2D u_tex; uniform vec3 u_a; uniform vec3 u_b; uniform vec2 u_size; in vec2 v_uv; out vec4 o;
+void main(){ vec3 p = vec3((v_uv.x - .5) * u_size.x, (.5 - v_uv.y) * u_size.y, 1.);
+  vec2 q = vec2(dot(u_a, p) / u_size.x + .5, .5 - dot(u_b, p) / u_size.y); vec2 e = max(1.5 / vec2(textureSize(u_tex, 0)), vec2(.0016, .0028)); o = texture(u_tex, clamp(1. - abs(1. - mod(q, 2.)), e, 1. - e)); }`;
+
 const CLEAR_FS = `#version 300 es
 precision highp float; uniform vec4 u_color; out vec4 o; void main(){ o = u_color; }`;
 
@@ -144,6 +152,7 @@ export class Renderer {
     this.pCopy = this.program('copy', VS, COPY_FS);
     this.pClear = this.program('clear', VS, CLEAR_FS);
     this.pMask = this.program('mask', VS, MASK_FS);
+    this.pMove = this.program('move', VS, MOVE_FS);
     this.pLayer3 = this.program('layer3', VS3, LAYER_FS);
     this.maskTex = this.makeTex();
     this.white = this.makeTex();
@@ -331,9 +340,10 @@ export class Renderer {
     if (clip.kind === 'solid') return { tex: this.white, w: project.width, h: project.height, solid: hexToRgba(clip.color || '#ffffff') };
     if (clip.kind === 'group') {
       // A group is a nested composition rendered at the group's own (local) time.
+      const gt = clip.hold ? clamp(L.pt, clip.hold[0], clip.hold[1]) : L.pt; // a live slot stands still outside its layer's time
       let inner = this.acquire();
       this.clearTarget(inner, [0, 0, 0, 0]);
-      const ictx = this.makeCtx(project, clip.tracks || [], L.pt, ctx.absT, ctx.s, mediaOf, ctx);
+      const ictx = this.makeCtx(project, clip.tracks || [], gt, ctx.absT + gt - L.pt, ctx.s, mediaOf, ctx);
       inner = this.renderTracks(ictx, inner);
       return { tex: inner.tex, w: project.width, h: project.height, target: inner };
     }    return null;
@@ -393,10 +403,11 @@ export class Renderer {
   renderTracks(ctx, acc) {
     const tracks = ctx.tracks.filter((tr) => tr.type === 'visual' && !tr.hidden);
     const mattes = matteSources(tracks);
+    const doubled = shownLive(tracks.flatMap((tr) => tr.clips), ctx.tctx);
     const list = [];
     for (let i = tracks.length - 1; i >= 0; i--) {
       for (const clip of tracks[i].clips) {
-        if (clip.hidden || mattes.has(clip.id) || ctx.tctx < clip.start - 1e-9 || ctx.tctx >= clip.start + clip.duration - 1e-9) continue;
+        if (clip.hidden || mattes.has(clip.id) || doubled.has(clip.id) || ctx.tctx < clip.start - 1e-9 || ctx.tctx >= clip.start + clip.duration - 1e-9) continue;
         list.push(clip);
       }
     }
@@ -487,7 +498,12 @@ export class Renderer {
     let layer; let box;
     if (clip.kind === 'adjustment') {
       layer = this.acquire();
-      this.drawWith(this.pCopy, layer, (p) => { this.bindTex(0, acc.tex); gl.uniform1i(p.loc('u_tex'), 0); gl.uniform1f(p.loc('u_opaque'), 0); gl.uniform1f(p.loc('u_checker'), 0); });
+      const mv = L.mods ? mul(L.mods.pre, L.mods.post) : I();
+      if (isIdentity(mv) || Math.abs(mv[0] * mv[3] - mv[1] * mv[2]) < 1e-9) this.drawWith(this.pCopy, layer, (p) => { this.bindTex(0, acc.tex); gl.uniform1i(p.loc('u_tex'), 0); gl.uniform1f(p.loc('u_opaque'), 0); gl.uniform1f(p.loc('u_checker'), 0); });
+      else {
+        const n = inv(mv);
+        this.drawWith(this.pMove, layer, (p) => { this.bindTex(0, acc.tex); gl.uniform1i(p.loc('u_tex'), 0); gl.uniform3f(p.loc('u_a'), n[0], n[2], n[4]); gl.uniform3f(p.loc('u_b'), n[1], n[3], n[5]); gl.uniform2f(p.loc('u_size'), project.width, project.height); });
+      }
       box = this.boxUniforms(I(), { w: project.width, h: project.height }, [0, 0], project);
     } else {
       const userScale = Math.max(Math.hypot(L.W[0], L.W[1]), Math.hypot(L.W[2], L.W[3]));
@@ -504,7 +520,24 @@ export class Renderer {
       let main = this.acquire();
       this.clearTarget(main, [0, 0, 0, 0]);
       const mb = special('motion');
-      if (mb) {
+      const anchor = [evalProp(clip.transform.anchorX, L.pt), evalProp(clip.transform.anchorY, L.pt)];
+      const wantsFlat = chain.length && EFFECT_MAP[chain[0].type].flat && !clip.threeD && !special('echo') && !activeMasks(clip).length;
+      const whole = () => { const f = this.acquire(); this.clearTarget(f, [0, 0, 0, 0]); this.drawQuad(f, src, [project.width / src.w, 0, 0, project.height / src.h, 0, 0], clip, L.an, 1, s, project); return f; };
+      if (mb && wantsFlat && chain[0].type === 'am_tile') {
+        // Tiles on a blurred layer: tile it at every moment of the shutter, then average. Tiling the blurred layer
+        // would repeat its faded edge, a dark line between the tiles.
+        const P = evalParams(EFFECT_MAP.motion_blur, mb, lt);
+        const n = Math.max(2, Math.round(P.samples)); const span = (P.shutter / 360) / (project.fps || 30); const all = whole();
+        for (let k = 0; k < n; k++) {
+          const Lk = this.layerAt(clip, ctx, lt + (k / (n - 1) - 0.5) * span);
+          const one = this.applyEffect(chain[0], this.acquire(), L.pt, ctx, { ...this.boxUniforms(mbMatrix(L.W, Lk.W, P), src, anchor, project), dur: clip.duration, flat: all }, acc);
+          gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+          this.drawQuad(main, { tex: one.tex, w: project.width, h: project.height }, I(), {}, {}, 1 / n, s, project);
+          gl.disable(gl.BLEND);
+          this.release(one);
+        }
+        this.release(all); chain = chain.slice(1);
+      } else if (mb) {
         const P = evalParams(EFFECT_MAP.motion_blur, mb, lt);
         const n = Math.max(2, Math.round(P.samples)); const span = (P.shutter / 360) / (project.fps || 30);
         gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
@@ -532,14 +565,9 @@ export class Renderer {
         layer = P.order > 0.5 ? this.over(ech, main) : this.over(main, ech);
         this.release(ech); this.release(main);
       } else layer = main;
-      if (chain.length && EFFECT_MAP[chain[0].type].flat && !clip.threeD && !mb && !echo && !activeMasks(clip).length) {
-        flat = this.acquire();
-        this.clearTarget(flat, [0, 0, 0, 0]);
-        this.drawQuad(flat, src, [project.width / src.w, 0, 0, project.height / src.h, 0, 0], clip, L.an, 1, s, project);
-      }
+      if (!mb && wantsFlat) flat = whole();
       if (src.target) this.release(src.target);
-      const tr = clip.transform;
-      box = this.boxUniforms(L.W, src, [evalProp(tr.anchorX, L.pt), evalProp(tr.anchorY, L.pt)], project);
+      box = this.boxUniforms(L.W, src, anchor, project);
     }
 
     box.dur = clip.duration;
@@ -581,6 +609,20 @@ export class Renderer {
     return out;
   }
 
+  // The texture of a look-up table (luts.js); a white pixel while there is none
+  lutTex(d) {
+    if (!d) return this.white;
+    if (!this.luts) this.luts = new Map();
+    let t = this.luts.get(d.key);
+    if (!t) {
+      const gl = this.gl; t = this.makeTex(); gl.bindTexture(gl.TEXTURE_2D, t); const was = [gl.UNPACK_FLIP_Y_WEBGL, gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL].map((k) => [k, gl.getParameter(k)]); was.forEach(([k]) => gl.pixelStorei(k, false));
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, d.w, d.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, d.data);
+      was.forEach(([k, v]) => gl.pixelStorei(k, v));
+      this.luts.set(d.key, t);
+      if (this.luts.size > 24) { const [k, old] = this.luts.entries().next().value; gl.deleteTexture(old); this.luts.delete(k); }
+    }
+    return t;
+  }
   // layer x mask -> new target (the input target is released)
   masked(layer, maskTex, mode) {
     const gl = this.gl;
@@ -616,6 +658,7 @@ export class Renderer {
         this.bindTex(3, (aux[1] !== undefined ? outs[aux[1]] : input).tex);
         this.bindTex(4, bg.tex);
         this.bindTex(5, (box.flat || input).tex);
+        if (def.lut) { this.bindTex(6, this.lutTex(def.lut(PV))); gl.uniform1i(p.loc('u_lut'), 6); }
         gl.uniform1i(p.loc('u_tex'), 0); gl.uniform1i(p.loc('u_orig'), 1); gl.uniform1i(p.loc('u_aux'), 2); gl.uniform1i(p.loc('u_aux2'), 3); gl.uniform1i(p.loc('u_bg'), 4);
         gl.uniform1i(p.loc('u_flat'), 5); gl.uniform1f(p.loc('u_hasflat'), box.flat ? 1 : 0);
         gl.uniform2f(p.loc('u_res'), this.w, this.h);
@@ -632,7 +675,7 @@ export class Renderer {
         gl.uniform2f(p.loc('u_dir'), d[0], d[1]);
         gl.uniform1f(p.loc('u_rmul'), u.u_rmul ?? 1);
         for (const pd of def.params) {
-          if (pd.t === 'str' || pd.t === 'l' || pd.t === 'sec') continue;
+          if (['str', 'l', 'sec', 'cv', 'file'].includes(pd.t)) continue;
           const loc = p.loc(`p_${pd.k}`);
           if (loc === null) continue;
           let v = PV[pd.k];
@@ -651,8 +694,9 @@ export class Renderer {
       });
       outs.push(tgt);
       prev = tgt;
+      if (pass.drop) { this.release(outs[j - 1]); outs[j - 1] = null; } // nothing after this needs the pass before it
     }
-    for (const o of outs) if (o !== prev) this.release(o);
+    for (const o of outs) if (o && o !== prev) this.release(o);
     if (input !== prev) this.release(input);
     return prev;
   }

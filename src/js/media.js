@@ -59,6 +59,18 @@ async function analyzeImage(m) {
   m.height = img.naturalHeight || 1000;
   m.thumb = thumbFrom(img, m.width, m.height);
 }
+// Text, shapes and pictures with clear edges (cut-outs): mirrored Tiles would show copies of these at their sides.
+export async function seeThrough(c) {
+  if (c.kind === 'text' || c.kind === 'shape') return true;
+  const m = c.kind === 'image' && mediaById(c.mediaId); if (!m || m.missing) return false;
+  const img = new Image(); img.crossOrigin = 'anonymous'; img.src = mediaUrl(m.path);
+  try { await img.decode(); } catch { return false; }
+  const n = 64; const cv = document.createElement('canvas'); cv.width = n; cv.height = n;
+  const g = cv.getContext('2d'); g.drawImage(img, 0, 0, n, n); const d = g.getImageData(0, 0, n, n).data;
+  let edge = 0; let clear = 0;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (!x || !y || x === n - 1 || y === n - 1) { edge++; if (d[(y * n + x) * 4 + 3] < 128) clear++; }
+  return clear > edge * 0.2;
+}
 async function analyzeAudio(m) {
   if (m.duration) return;
   const a = document.createElement('audio');
@@ -97,7 +109,7 @@ export async function importPaths(paths, { addToTimeline = false } = {}) {
     commit();
     queueScrubCopies(added);
     toast(`Imported ${added.length} item${added.length > 1 ? 's' : ''}`, 'ok');
-    if (addToTimeline) { let t = localNow(); for (const m of added) { const c = addMediaClip(m, t); t = c.start + c.duration; } }
+    if (addToTimeline) { let t = localNow(); for (const m of added) { const c = addMediaClip(m, t, undefined, false); t = c.start + c.duration; } if (added.length) commit(); }
   }
   return added;
 }
@@ -216,7 +228,7 @@ export function removeMedia(id) {
   commit();
 }
 
-export function addMediaClip(m, start = localNow(), trackId) {
+export function addMediaClip(m, start = localNow(), trackId, done = true) {
   const kind = m.type;
   start = Math.max(0, start);
   const duration = kind === 'image' ? pictureLength(start) : Math.max(0.1, m.duration || 5);
@@ -225,7 +237,7 @@ export function addMediaClip(m, start = localNow(), trackId) {
   if (kind !== 'audio') clip.fitMode = fitMode;
   placeClip(clip, trackId);
   select(clip.id);
-  commit();
+  if (done) commit();
   return clip;
 }
 

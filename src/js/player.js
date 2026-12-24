@@ -31,7 +31,7 @@ export function initPlayer(cv, stageEl) {
 }
 
 function gc() {
-  const ids = new Set(allClips().map((c) => c.id));
+  const ids = new Set(allClips().flatMap((c) => (c.srcOf ? [c.id, c.srcOf] : [c.id])));
   SRC.gcEls(ids);
   if (renderer) renderer.dropClipTextures(ids);
 }
@@ -78,9 +78,13 @@ function gainFor(el) {
 function syncMedia(t, playing) {
   const P = state.project;
   let loading = false;
-  walkTimed((c, info) => {
+  // Copies in live transition slots share their original's element. What is on screen leads it, the original first.
+  const list = []; const taken = new Set();
+  walkTimed((c, info) => { if (c.kind === 'video' || c.kind === 'audio') list.push([c, info, (t >= info.from && t < info.to ? 0 : 2) + (c.srcOf ? 1 : 0)]); });
+  list.sort((x, y) => x[2] - y[2]);
+  list.forEach(([c, info]) => {
     {
-      if (c.kind !== 'video' && c.kind !== 'audio') return;
+      if (taken.has(SRC.elKey(c))) return;
       const m = media(c.mediaId);
       if (!m || m.missing) return; // a missing file is drawn as a placeholder and stays silent
       const el = SRC.mediaElFor(c, m);
@@ -94,16 +98,17 @@ function syncMedia(t, playing) {
         const ahead = info.from - t;
         const behind = t - info.to;
         let at = null;
-        if (ahead > 0 && ahead < win) at = info.from - info.start;
-        else if (!playing && behind >= 0 && behind < win) at = Math.max(0, info.to - info.start - 1 / P.fps);
+        if (ahead > 0 && ahead < win) at = info.at(info.from);
+        else if (!playing && behind >= 0 && behind < win) at = Math.max(0, info.at(info.to - 1 / P.fps));
         if (at !== null && !el.seeking) {
           const first = clamp(srcTime(c, at) - S.offset, 0, Math.max(0, S.dur - 0.001));
           if (Math.abs(el.currentTime - first) > 0.5 / P.fps) el.currentTime = first;
         }
         return;
       }
+      taken.add(SRC.elKey(c));
       if (el.readyState < 2) loading = true;
-      const lt = t - info.start;
+      const lt = info.at(t); const still = t < info.held[0] || t > info.held[1];
       const target = clamp(srcTime(c, lt) - S.offset, 0, Math.max(0, S.dur - 0.001));
       const remap = remapped(c);
       const rate = remap ? srcRate(c, lt) : c.speed;
@@ -119,10 +124,10 @@ function syncMedia(t, playing) {
         const fx = afxAt(c, lt);
         if (el._chain) el._chain.update(fx);
         if (el.preservesPitch !== !fx.followSpeed) el.preservesPitch = !fx.followSpeed;
-        if (remap && (rate < 0.0625 || rate > 16)) {
+        if (still || (remap && (rate < 0.0625 || rate > 16))) {
           // frozen, reversed or very fast: show the right frame by seeking instead of playing
           if (!el.paused) el.pause();
-          if (!el.seeking && Math.abs(el.currentTime - target) > 0.5 / P.fps) { el.currentTime = target; el.addEventListener('seeked', requestRender, { once: true }); }
+          if (!el.seeking && Math.abs(el.currentTime - target) > (still ? 1.5 : 0.5) / P.fps) { el.currentTime = target; el.addEventListener('seeked', requestRender, { once: true }); }
         } else {
           if (Math.abs(el.playbackRate - rate) > (remap ? 0.02 : 1e-3)) el.playbackRate = clamp(rate, 0.0625, 16);
           if (el.paused) {
@@ -134,8 +139,11 @@ function syncMedia(t, playing) {
         }
       } else {
         if (!el.paused) el.pause();
-        if (!el.seeking && Math.abs(el.currentTime - target) > 0.5 / P.fps) {
-          el.currentTime = target;
+        // paused: exactly this frame. A slowed clip moves less than a frame per step, so small differences count,
+        // but each is asked for only once (a video may not land on it exactly)
+        const off = Math.abs(el.currentTime - target);
+        if (!el.seeking && (off > 0.5 / P.fps || (off > 1e-3 && el._sought !== target))) {
+          el.currentTime = target; el._sought = target;
           el.addEventListener('seeked', requestRender, { once: true });
         }
       }

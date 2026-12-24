@@ -6,6 +6,7 @@
 import { prop, evalProp } from './keyframes.js';
 import { shapeD, SHAPE_LIST, SHAPE_DEFAULTS } from './shapes.js';
 import { uid } from './util.js';
+import { state } from './state.js';
 
 export const MASK_MODES = [['add', 'Add'], ['subtract', 'Subtract'], ['intersect', 'Intersect']];
 export const MATTE_MODES = [['alpha', 'Alpha (shows where the mask layer is)'], ['alpha_inv', 'Alpha inverted (hides where it is)'], ['luma', 'Brightness (shows where it is bright)'], ['luma_inv', 'Brightness inverted (shows where it is dark)']];
@@ -29,7 +30,8 @@ export function makePathMask(size = [400, 300]) {
   m.type = 'path'; m.pts = prop([]); m.smooth = true; m.closed = true;
   return m;
 }
-const pathReady = (m) => m.type !== 'path' || (Array.isArray(m.pts && m.pts.v) && ((m.pts.k && m.pts.k.length ? m.pts.k[0].v : m.pts.v).length >= 6));
+// a path cuts once it has an area, but not while it is first being drawn: the whole picture is needed to trace
+const pathReady = (m) => m.type !== 'path' || (!(m.drawing && state.penMask === m.id) && Array.isArray(m.pts && m.pts.v) && ((m.pts.k && m.pts.k.length ? m.pts.k[0].v : m.pts.v).length >= 6));
 export function activeMasks(clip) { return (clip.masks || []).filter((m) => m.on !== false && pathReady(m)); }
 
 // SVG path through the points (box px). smooth: a curve through every point (Catmull-Rom as cubic Beziers).
@@ -49,6 +51,26 @@ export function pathD(flat, w, h, smooth = true, closed = true) {
     d += ` C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(p2[0])} ${f(p2[1])}`;
   }
   return closed ? `${d} Z` : d;
+}
+
+// The edge of a path under a point (all in box px): { i: the point it starts from, d: distance }, or null
+export function pathEdgeAt(flat, w, h, x, y, smooth = true, closed = true) {
+  const P = []; for (let i = 0; i + 1 < flat.length; i += 2) P.push([flat[i] * w, flat[i + 1] * h]);
+  const n = P.length; let best = null;
+  for (let i = 0; i < (closed ? n : n - 1); i++) {
+    const p1 = P[i]; const p2 = P[(i + 1) % n]; const p0 = smooth && n > 2 && (closed || i) ? P[(i - 1 + n) % n] : null; const p3 = smooth && n > 2 && (closed || i < n - 2) ? P[(i + 2) % n] : null;
+    const straight = !smooth || n < 3;
+    for (let k = 1; k < 24; k++) {
+      const t = k / 24; const u = 1 - t;
+      const q = [0, 1].map((a) => {
+        if (straight) return u * p1[a] + t * p2[a];
+        const c1 = p1[a] + (p2[a] - (p0 || p1)[a]) / 6; const c2 = p2[a] - ((p3 || p2)[a] - p1[a]) / 6;
+        return u * u * u * p1[a] + 3 * u * u * t * c1 + 3 * u * t * t * c2 + t * t * t * p2[a];
+      });
+      const d = Math.hypot(q[0] - x, q[1] - y); if (!best || d < best.d) best = { i, d, t };
+    }
+  }
+  return best;
 }
 
 // Mask geometry at local time lt, in the layer's local pixels (origin at the layer's centre, y down).

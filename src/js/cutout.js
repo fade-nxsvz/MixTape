@@ -191,15 +191,32 @@ export function fillGuide(px, W, H) {
   const ch = [0, 1, 2].map((c) => { const a = new Uint8ClampedArray(W * H); for (let i = 0; i < W * H; i++) a[i] = px[i * 4 + c]; return softenMask(a, W, H, 2); });
   return ch;
 }
+// Takes screentone dots (small dark spots standing on their own) out of an ink map; lines are long and stay.
+// Returns the places of the dots.
+export function dropDots(ink, W, H, size = 14) {
+  const seen = new Uint8Array(W * H); const q = new Int32Array(W * H); const dots = [];
+  for (let s = 0; s < W * H; s++) {
+    if (!ink[s] || seen[s]) continue;
+    let head = 0; let tail = 0; q[tail++] = s; seen[s] = 1; let x0 = W; let x1 = 0; let y0 = H; let y1 = 0;
+    while (head < tail) {
+      const i = q[head++]; const x = i % W; const y = (i / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const nx = x + dx; const ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const j = ny * W + nx; if (ink[j] && !seen[j]) { seen[j] = 1; q[tail++] = j; } }
+    }
+    if (x1 - x0 < size && y1 - y0 < size) { for (let k = 0; k < tail; k++) ink[q[k]] = 0; dots.push([(x0 + x1) / 2, (y0 + y1) / 2]); }
+  }
+  return dots;
+}
 // Ink lines grown by gap px: a wall for the flood, so a fill can't leak through a small break in a drawn outline
 // (manga lines often have gaps of a few pixels). The region's own outline is added back afterwards.
-export function inkWall(px, W, H, seedLum, gap) {
+export function inkWall(px, W, H, seedLum, gap, seed = null) { // seed: [x, y] of the click; the result's .tone says it is on screentone
   const ink = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) ink[i] = 0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2] < seedLum - 50 ? 1 : 0;
-  if (gap <= 0) return ink;
+  const dots = dropDots(ink, W, H); const tone = !!seed && dots.filter(([x, y]) => Math.hypot(x - seed[0], y - seed[1]) < 40).length >= 6;
+  if (gap <= 0) { ink.tone = tone; return ink; }
   const tmp = new Uint8Array(W * H); const out = new Uint8Array(W * H);
   for (let y = 0; y < H; y++) { const o = y * W; let last = -1e9; for (let x = 0; x < W; x++) { if (ink[o + x]) last = x; tmp[o + x] = x - last <= gap ? 1 : 0; } last = 1e9; for (let x = W - 1; x >= 0; x--) { if (ink[o + x]) last = x; if (last - x <= gap) tmp[o + x] = 1; } }
   for (let x = 0; x < W; x++) { let last = -1e9; for (let y = 0; y < H; y++) { if (tmp[y * W + x]) last = y; out[y * W + x] = y - last <= gap ? 1 : 0; } last = 1e9; for (let y = H - 1; y >= 0; y--) { if (tmp[y * W + x]) last = y; if (last - y <= gap) out[y * W + x] = 1; } }
+  out.tone = tone;
   return out;
 }
 // Flood from (x, y) over colours within tol of the clicked one (on the blurred guide), walled off by the ink lines
@@ -207,9 +224,14 @@ export function inkWall(px, W, H, seedLum, gap) {
 // Writes target into mask; returns the count.
 export function fillRegion(px, guide, mask, W, H, x, y, tol, target, wallGap = 5) {
   x = clamp(Math.round(x), 0, W - 1); y = clamp(Math.round(y), 0, H - 1);
-  const [R, G, B] = guide; const s = y * W + x;
+  const s = y * W + x;
+  // on screentone the paper between the dots is the reference for what counts as ink, or a click on a dot would find none
+  let paper = 0; for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) { const j = clamp(y + dy, 0, H - 1) * W + clamp(x + dx, 0, W - 1); paper = Math.max(paper, 0.299 * px[j * 4] + 0.587 * px[j * 4 + 1] + 0.114 * px[j * 4 + 2]); }
+  let wall = inkWall(px, W, H, paper, wallGap, [x, y]); const tone = wall.tone;
+  if (!tone) wall = inkWall(px, W, H, 0.299 * guide[0][s] + 0.587 * guide[1][s] + 0.114 * guide[2][s], wallGap);
+  // and the dots are blurred away entirely, not just softened
+  const [R, G, B] = tone ? guide.map((c) => softenMask(c, W, H, 7)) : guide;
   const sr = R[s]; const sg = G[s]; const sb = B[s]; const t2 = tol * tol;
-  const wall = inkWall(px, W, H, 0.299 * sr + 0.587 * sg + 0.114 * sb, wallGap);
   const inReg = new Uint8Array(W * H); const q = new Int32Array(W * H);
   let head = 0; let tail = 0; q[tail++] = s; inReg[s] = 1;
   const ok = (j) => { if (wall[j]) return false; const dr = R[j] - sr; const dg = G[j] - sg; const db = B[j] - sb; return dr * dr + dg * dg + db * db <= t2; };
@@ -223,11 +245,11 @@ export function fillRegion(px, guide, mask, W, H, x, y, tol, target, wallGap = 5
   // the outline: dark pixels (in the sharp picture) connected to the region, out to 10 px
   const lum = (j) => 0.299 * px[j * 4] + 0.587 * px[j * 4 + 1] + 0.114 * px[j * 4 + 2];
   const seedLum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
-  const ink = (j) => lum(j) < seedLum - 50; // clearly darker than the clicked colour: the line and its soft edge
+  const ink = (j) => lum(j) < (tone ? paper : seedLum) - 50; // clearly darker than the clicked colour: the line and its soft edge
   // The blurred fill stops a pixel or two short of a line. First bridge that gap (pixels like the clicked colour in
   // the sharp picture, up to 4 px), then follow the ink; once a path is on ink it stays on ink, so it can't cross
   // the line into the paper on the other side.
-  const similar = (j) => { const dr = px[j * 4] - sr; const dg = px[j * 4 + 1] - sg; const db = px[j * 4 + 2] - sb; return dr * dr + dg * dg + db * db <= t2; };
+  const similar = (j) => { if (tone) return !ink(j); const dr = px[j * 4] - sr; const dg = px[j * 4 + 1] - sg; const db = px[j * 4 + 2] - sb; return dr * dr + dg * dg + db * db <= t2; };
   // the bridge has to cross the wall too (it stops the flood wallGap px short of the line)
   const bridge = Math.max(4, wallGap + 2);
   let gap = []; let line = [];
@@ -353,7 +375,8 @@ export async function autoCutout(path) {
 }
 
 // ---------- editor ----------
-// opts: { path, name, onSaved(file), onClose() (closed without saving), saveLabel }
+// opts: { path, name, onSaved(file), onClose() (closed without saving), saveLabel,
+// takeSelection: saving with a Click select selection that wasn't used yet saves that part }
 export async function openCutout(opts) {
   const img = new Image();
   img.crossOrigin = 'anonymous';
@@ -369,7 +392,7 @@ export async function openCutout(opts) {
   let keep = 'subject'; let view = 'cutout';
   let tool = 'smartErase';
   // Click select: pts [{ u, v, label }] (0..1 picture coords), box { u0, v0, u1, v1 }, mask (W x H, 0..255) once worked out
-  const sel = { pts: [], box: null, mask: null, cv: null, drag: null, busy: false, seq: 0 };
+  const sel = { pts: [], box: null, mask: null, used: false, cv: null, drag: null, busy: false, seq: 0 };
   let spaceDown = false;
   const undo = []; const redo = [];
   const comp = document.createElement('canvas'); comp.width = W; comp.height = H;
@@ -601,7 +624,7 @@ export async function openCutout(opts) {
       // Remove, leaving a faint ring around the part
       const firm = growIntoInk(grown, px, W, H, Math.max(4, Math.round(side / 120)), shownA);
       for (let i = 0; i < firm.length; i++) firm[i] = firm[i] >= 128 ? 255 : 0;
-      sel.mask = softenMask(firm, W, H, 1);
+      sel.mask = softenMask(firm, W, H, 1); sel.used = false;
       let n = 0; for (let i = 0; i < W * H; i += 4) if (sel.mask[i] >= 128) n++;
       const parts = [`${sel.pts.filter((p) => p.label).length} in`, sel.pts.some((p) => !p.label) ? `${sel.pts.filter((p) => !p.label).length} out` : '', sel.box ? 'box' : ''].filter(Boolean).join(', ');
       selInfo.textContent = `Selected ${Math.round((n * 400) / (W * H))}% of the picture (${parts}) · ${((performance.now() - t0) / 1000).toFixed(1)} s${enc.ms ? ' (first click reads the picture)' : ''}. Click more to add, Alt+click to take away.`;
@@ -639,6 +662,7 @@ export async function openCutout(opts) {
       const file = await window.api.bgSave(opts.name || 'picture', new Uint8Array(await blob.arrayBuffer()), 'part');
       if (opts.onPart) await opts.onPart(file);
       else { const { importPaths } = await import('./media.js'); await importPaths([file]); }
+      sel.used = true; cancelBtn.textContent = 'Done';
       toast('The selected part is now its own picture in Media', 'ok');
       status.textContent = 'Made a layer from the selection. Remove this takes it out of the main cutout.';
       return file;
@@ -778,6 +802,8 @@ export async function openCutout(opts) {
   const close = () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keyup', onKeyUp, true); back.remove(); };
   cancelBtn.onclick = () => { close(); if (opts.onClose) opts.onClose(); };
   async function save() {
+    if (opts.takeSelection && sel.busy) { toast('Still selecting, one moment.', 'warn'); return null; }
+    if (opts.takeSelection && sel.mask && !sel.used) applySel('keep');
     saveBtn.disabled = true;
     const out = document.createElement('canvas'); out.width = W; out.height = H;
     const og = out.getContext('2d'); const od = og.createImageData(W, H);

@@ -120,8 +120,9 @@ fx('am_tile', 'tile', 'Tiles',
   vec2 lp = LPX(); vec2 q = rot2((U2L(v_uv) - .5) * lp, -radians(p_angle)) / lp / max(p_scale, .005) + .5;
   if (p_vertoffs > .5) q.y += step(1., mod(floor(q.x), 2.)) * p_phase; else q.x += step(1., mod(floor(q.y), 2.)) * p_phase;
   vec2 s = p_mirror > .5 ? 1. - abs(1. - mod(q, 2.)) : fract(q);
-  if (u_hasflat > .5) { vec2 h = .5 / vec2(textureSize(u_flat, 0)); fragColor = texture(u_flat, clamp(s, h, 1. - h)); }
-  else fragColor = LT(clamp(s, .5 / lp, 1. - .5 / lp)); }`, { flat: true });
+  vec2 e = vec2(.0016, .0028); // about 3 px of a 1080p picture: footage often has a dark line at its very edge, which would show between tiles
+  if (u_hasflat > .5) { vec2 h = max(1.5 / vec2(textureSize(u_flat, 0)), e); fragColor = texture(u_flat, clamp(s, h, 1. - h)); }
+  else { vec2 h = max(1.5 / lp, e); fragColor = LT(clamp(s, h, 1. - h)); } }`, { flat: true });
 
 // Tile Rotate / Tile Shift / Hexagon versions: a grid of cells, each turned or moved by its own amount
 const GRID = [PT('position', 'Offset'), N('amount', 'Count', 10, 0.5, 200, 0.1), N('stretchX', 'Stretch X', 1, 0.01, 10), N('stretchY', 'Stretch Y', 1, 0.01, 10), A('angle', 'Angle', 0)];

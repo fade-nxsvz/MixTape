@@ -1,11 +1,11 @@
 // Alight Motion controls for Stylize (AM's "Drawing" group). See am.js for how ADAPT / AM_FX work. The shaders are MixTape's own.
 //
 // AM sizes such as Radius, Width and Outset are pixels on a 1024 x 1024 picture; they grow with the frame's diagonal.
-import { PT, BOOL, SEL, INT, COL, H, V, GBLUR } from './core.js';
+import { PT, BOOL, SEL, INT, COL, H, V, GBLUR, withDistMap } from './core.js';
 import { ADAPT, AM_FX, N, P100, A, PW, PH, BLEND3, BLENDF } from './am.js';
 
 const S = 'Stylize';
-const fx = (id, replaces, name, params, frag, extra = {}) => AM_FX.push({ id, replaces, name, cat: S, params, frag, ...extra });
+const fx = (id, replaces, name, params, frag, extra = {}) => AM_FX.push({ id, replaces, name, cat: S, params, ...(frag && /dist(Out|In)\(/.test(frag) ? { passes: withDistMap(frag) } : { frag }), ...extra });
 const SC = 'length(u_res) / 1448.15';
 // centred layer coordinates in short-side units, so cells stay square on any layer shape
 const LN = 'vec2 LN(){ vec2 lp = LPX(); return (U2L(v_uv) - .5) * lp / min(lp.x, lp.y); }';

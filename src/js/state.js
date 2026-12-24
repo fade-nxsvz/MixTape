@@ -2,6 +2,7 @@
 import { uid, debounce, deepClone } from './util.js';
 import { prop, shiftKeys, forEachProp } from './keyframes.js';
 import { upgradeParentLinks } from './links.js';
+import { syncLive } from './live.js';
 
 export const state = {
   project: null,
@@ -88,20 +89,36 @@ export function walkClips(fn, tracks = state.project && state.project.tracks, ow
   for (const tr of tracks) for (const c of tr.clips) { fn(c, tr, owner); if (c.kind === 'group' && c.tracks) walkClips(fn, c.tracks, c); }
 }
 // Every clip with its absolute start and the project-time window its container shows (a group cuts off what lies outside it).
-export function walkTimed(fn, tracks = state.project && state.project.tracks, off = 0, win = [-Infinity, Infinity], hidden = false, muted = false) {
+// at(t): the clip's local time at project time t. held: [first, last] project time outside which a live slot stands still.
+export function walkTimed(fn, tracks = state.project && state.project.tracks, off = 0, win = [-Infinity, Infinity], hidden = false, muted = false, held = [-Infinity, Infinity]) {
   if (!tracks) return;
+  const [lo, hi] = held; const into = (t, a, b) => Math.min(b, Math.max(a, t));
   for (const tr of tracks) for (const c of tr.clips) {
     const h = hidden || (tr.type === 'visual' && tr.hidden) || !!c.hidden;
     const m = muted || !!tr.muted;
-    const start = off + c.start;
-    const from = Math.max(win[0], start); const to = Math.min(win[1], start + c.duration);
-    fn(c, { track: tr, start, from, to, hidden: h, muted: m });
-    if (c.kind === 'group' && c.tracks) walkTimed(fn, c.tracks, start, [from, to], h, m || !!c.muted);
+    const start = off + c.start; const end = start + c.duration;
+    const never = start > hi || end <= lo;
+    const from = Math.max(win[0], start <= lo && !never ? -Infinity : start); const to = never ? from : Math.min(win[1], end > hi ? Infinity : end);
+    fn(c, { track: tr, start, from, to, hidden: h, muted: m, held, at: (t) => into(t, lo, hi) - start });
+    if (c.kind === 'group' && c.tracks) walkTimed(fn, c.tracks, start, [from, to], h, m || !!c.muted, c.hold ? [into(lo, start + c.hold[0], start + c.hold[1]), into(hi, start + c.hold[0], start + c.hold[1])] : held);
   }
 }
 export function allClips() { const out = []; walkClips((c) => out.push(c)); return out; }
 export function projectDuration() {
   return state.project ? state.project.tracks.reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.start + c.duration), m), 0) : 0;
+}
+// The part to export, marked on the ruler (I and O): project.marks = { in, out }, either may be missing.
+export function markedSpan() {
+  const { in: a = 0, out: b = projectDuration() } = (state.project && state.project.marks) || {};
+  return state.project && state.project.marks && Math.min(b, projectDuration()) > a ? [a, Math.min(b, projectDuration())] : null;
+}
+// Mark the playhead as the start or the end. The same mark on the same spot goes away again.
+export function setMark(side) {
+  const P = state.project; const t = state.time; const m = { ...P.marks }; const near = 0.5 / (P.fps || 30);
+  if (side in m && Math.abs(m[side] - t) < near) delete m[side];
+  else { m[side] = t; if ('in' in m && 'out' in m && m.out - m.in < near) delete m[side === 'in' ? 'out' : 'in']; }
+  if (Object.keys(m).length) P.marks = m; else delete P.marks;
+  commit();
 }
 export const isVisualKind = (k) => k !== 'audio';
 export const trackTypeFor = (clip) => (isVisualKind(clip.kind) ? 'visual' : 'audio');
@@ -169,6 +186,14 @@ export function fits(track, start, dur, ignoreId) {
 export function placeClip(clip, preferredTrackId, tracks = ctxTracks()) {
   const type = trackTypeFor(clip);
   let track = preferredTrackId && tracks.find((t) => t.id === preferredTrackId && t.type === type && fits(t, clip.start, clip.duration));
+  if (!track && ['text', 'shape', 'adjustment'].includes(clip.kind)) {
+    // these are for what is on screen: just above the highest layer they play with, or they would be hidden or do nothing
+    const top = tracks.findIndex((t) => t.type === 'visual' && !fits(t, clip.start, clip.duration));
+    if (top >= 0) {
+      track = tracks.slice(0, top).reverse().find((t) => t.type === 'visual' && !t.locked);
+      if (!track) track = addTrack('visual', undefined, tracks);
+    }
+  }
   if (!track) {
     // main track first, then overlays upward
     const candidates = tracks.filter((t) => t.type === type && !t.locked);
@@ -207,6 +232,7 @@ function pruneList(tracks, root) {
 export function pruneTracks() {
   const p = state.project;
   p.tracks = pruneList(p.tracks, true);
+  syncLive(p.tracks, p.fps || 30);
   pruneGenerated(p);
 }
 // Pictures a transition or aura made for itself (frames, cut-outs) leave with the last layer that uses them.
@@ -229,6 +255,8 @@ export function reIdClip(clip) {
   visit(clip);
   const fix = (c) => {
     if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent);
+    if (c.live && map.has(c.live.of)) c.live.of = map.get(c.live.of);
+    if (map.has(c.srcOf)) c.srcOf = map.get(c.srcOf);
     if (c.matte && c.matte.layer && map.has(c.matte.layer)) c.matte.layer = map.get(c.matte.layer);
     (c.effects || []).forEach((fx) => { if (fx.params) for (const v of Object.values(fx.params)) if (v && typeof v.v === 'string' && map.has(v.v)) v.v = map.get(v.v); });
     if (c.kind === 'group') for (const t of c.tracks || []) t.clips.forEach(fix);
@@ -253,6 +281,12 @@ export function trimGroupContents(g, a, b) {
   }
 }
 
+// Cut a group's start at local time a: its contents slide left and stay whole, so making it longer shows them again.
+export function slideGroupContents(g, a) {
+  if (g.manga) { trimGroupContents(g, a, Infinity); return; } // a panel's layers always start with the panel (pruneList)
+  for (const t of g.tracks || []) for (const c of t.clips) c.start -= a;
+}
+
 // ---------- editing ops ----------
 export function splitClip(id, t) {
   const f = findClip(id);
@@ -269,11 +303,12 @@ export function splitClip(id, t) {
   right.animIn = { type: 'none', dur: c.animIn.dur };
   right.fadeIn = 0;
   forEachProp(right, (p) => shiftKeys(p, -local));
-  if (c.kind === 'group') { trimGroupContents(right, local, c.duration); trimGroupContents(c, 0, local); }
+  if (c.kind === 'group') slideGroupContents(right, local);
   c.duration = local;
   c.animOut = { type: 'none', dur: c.animOut.dur };
   c.fadeOut = 0;
   f.track.clips.splice(f.ci + 1, 0, right);
+  walkClips((x) => { if (x.live && x.live.of === c.id && x.slot && x.slot.from === 'A') x.live.of = right.id; }); // the piece that now ends at the transition
   return right;
 }
 
@@ -287,12 +322,13 @@ export function dropStrayParent(c, tracks) {
   if (!overlaps) { delete c.parent; delete c.parentBase; }
 }
 
-export function duplicateClip(id) {
+// by: how much later the copy starts (default: right after the original)
+export function duplicateClip(id, by) {
   const f = findClip(id);
   if (!f) return null;
   const copy = deepClone(f.clip);
   reIdClip(copy);
-  copy.start = f.clip.start + f.clip.duration;
+  copy.start = f.clip.start + (by ?? f.clip.duration);
   dropStrayParent(copy, f.tracks);
   placeClip(copy, f.track.id, f.tracks);
   return copy;
@@ -313,7 +349,11 @@ export function resetHistory() {
 }
 export function setStepPatcher(fn) { stepPatcher = fn; }
 
-const autosave = debounce(() => saveProject().catch((e) => console.error('autosave failed', e)), 1200);
+// 1.2 s after the last change, and at least every 5 s while changes keep coming.
+let saveBy = null;
+const saveNow = () => { clearTimeout(saveBy); saveBy = null; saveProject().catch((e) => console.error('autosave failed', e)); };
+const saveSoon = debounce(saveNow, 1200);
+function autosave() { saveSoon(); if (!saveBy) saveBy = setTimeout(saveNow, 5000); }
 
 // Call after any finished change. Live slider drags call emit('render') only and commit on release.
 export function commit() {
@@ -396,6 +436,12 @@ export async function saveProject() {
   state.project.durationCache = projectDuration();
   await window.api.writeProject(state.filePath, JSON.stringify(state.project));
   emit('saved');
+}
+// The last save, while the window closes. False: it failed and the user chose to keep MixTape open.
+export function saveProjectClosing() {
+  if (!state.project || !state.filePath) return true;
+  state.project.durationCache = projectDuration();
+  return window.api.writeProjectClosing(state.filePath, JSON.stringify(state.project));
 }
 
 export function loadProjectData(json, filePath) {

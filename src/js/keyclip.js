@@ -2,7 +2,7 @@
 // paste them at the playhead onto each selected layer. Properties are matched by name: transform values, effects
 // (by type and order; a missing effect is added), masks (by order), volume and time remapping.
 import { state, findClip, selection, commit, selectedClip } from './state.js';
-import { forEachProp, setKey } from './keyframes.js';
+import { evalProp, forEachProp, setKey } from './keyframes.js';
 import { newEffect } from './ops.js';
 import { EFFECT_MAP } from './effects.js';
 import { toast, clamp, deepClone } from './util.js';
@@ -48,25 +48,29 @@ export function copyKeys() {
 }
 
 // Pasted keys replace the keys already inside the pasted stretch of each property.
-export function pasteKeys() {
+// here: the movement starts from what the layer has now instead of the copied values. Sizes multiply, the rest adds.
+export function pasteKeys(here = false) {
   if (!buf) { toast('Copy keyframes first (Ctrl+Alt+C)', 'warn'); return false; }
   const targets = selection().map((id) => findClip(id)).filter(Boolean);
   if (!targets.length) { toast('Select the layers to paste the keyframes onto', 'warn'); return false; }
-  let done = 0;
+  let done = 0; let off = false;
   for (const f of targets) {
     const c = f.clip;
-    const at = clamp(state.time - f.offset - c.start, 0, c.duration);
+    const raw = state.time - f.offset - c.start; const at = clamp(raw, 0, c.duration); if (raw < -1e-6 || raw > c.duration - 1e-6) off = true;
     let any = false;
     for (const x of buf.props) {
       const p = resolve(c, x.ref); if (!p) continue;
+      const now = evalProp(p, at); const v0 = x.k[0].v; const scales = x.ref.path && /^transform\.scale/.test(x.ref.path);
+      const from = (v) => (!here || typeof v !== 'number' || typeof now !== 'number' ? v : scales ? (v0 ? (v / v0) * now : v) : v - v0 + now);
       p.k = (p.k || []).filter((key) => key.t < at - 1e-6 || key.t > at + buf.span + 1e-6);
-      for (const key of x.k) { setKey(p, at + key.t, key.v, key.e); const i = p.k.findIndex((q) => Math.abs(q.t - (at + key.t)) < 1e-6); if (i >= 0) { for (const extra of ['b', 'p']) if (key[extra] !== undefined) p.k[i][extra] = deepClone(key[extra]); } }
+      for (const key of x.k) { setKey(p, at + key.t, from(key.v), key.e); const i = p.k.findIndex((q) => Math.abs(q.t - (at + key.t)) < 1e-6); if (i >= 0) { for (const extra of ['b', 'p', 'pts', 'from']) if (key[extra] !== undefined) p.k[i][extra] = deepClone(key[extra]); } }
       any = true;
     }
     if (any) done++;
   }
   if (!done) { toast('None of the copied properties exist on the selected layers', 'warn'); return false; }
   commit();
-  toast(`Pasted keyframes onto ${done} layer${done === 1 ? '' : 's'}`, 'ok');
+  if (off) toast('The playhead was outside the layer, so the keyframes start at its nearest end. Undo, move the playhead onto the layer and paste again if that is not what you wanted.', 'warn', 7000);
+  else toast(`Pasted keyframes onto ${done} layer${done === 1 ? '' : 's'}`, 'ok');
   return true;
 }

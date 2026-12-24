@@ -1,5 +1,6 @@
 // Export: dialog (720p..4K, 24..120 fps, MP4 / MOV / MKV) and the frame-accurate render → ffmpeg pipeline.
-import { state, media, projectDuration, walkTimed } from './state.js';
+import { state, media, projectDuration, walkTimed, walkClips, selection, findClip, saveProject, markedSpan } from './state.js';
+import { lutsReady } from './luts.js';
 import { el, icon, clamp, fmtTimecode, toast } from './util.js';
 import { renderer, pause, requestRender } from './player.js';
 import * as SRC from './sources.js';
@@ -10,7 +11,8 @@ import { srcTime, remapped } from './keyframes.js';
 import { enginePicker, engineReady, prepareExportFootage, planExportFootage, planLines, cancelCurrentJob } from './aitools.js';
 
 export const RESOLUTIONS = [[720, '720p'], [1080, '1080p'], [1440, '2K (1440p)'], [2160, '4K (2160p)']];
-export const FPS_LIST = [24, 25, 30, 50, 60, 90, 120];
+export const FPS_LIST = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60, 90, 120];
+const fpsName = (f) => `${+f.toFixed(3)}`;
 export const FORMATS = [['mp4', 'MP4'], ['mov', 'MOV'], ['mkv', 'MKV'], ['webm', 'WebM']];
 export const CODECS = [['h264', 'H.264'], ['hevc', 'H.265 / HEVC'], ['prores', 'ProRes 422 HQ'], ['prores4444', 'ProRes 4444 (alpha)'], ['vp9', 'VP9 (alpha)']];
 // Which codecs each container takes, and which codecs keep transparency.
@@ -34,16 +36,18 @@ let encoderList = null;
 async function encoders() { if (!encoderList) encoderList = await window.api.encoders(); return encoderList; }
 
 // ---------- audio mix description for ffmpeg ----------
-function audioSegments() {
+// from, to: the exported part of the timeline
+function audioSegments(from = 0, to = Infinity) {
   const segs = [];
-  walkTimed((c, info) => {
+  walkTimed((c, whole) => {
+    const info = { ...whole, from: Math.max(whole.from, from), to: Math.min(whole.to, to) };
     if (info.muted || info.hidden || c.muted || remapped(c) || volumeMax(c) <= 0 || info.to <= info.from) return; // remapped clips are silent
     const m = media(c.mediaId);
     if (!m || m.missing) return; // a placeholder is silent
     if (c.kind === 'audio' || (c.kind === 'video' && m.hasAudio)) {
       const cut = info.from - info.start; // part hidden by a group's start
       const a = cut; const b = info.to - info.start; // the exported part, in clip time
-      segs.push({ path: m.path, start: info.from, in: c.in + cut * c.speed, dur: info.to - info.from, speed: c.speed, volume: volumeAt(c, a), volAuto: exportVolume(c, a, b),
+      segs.push({ path: m.path, start: info.from - from, in: c.in + cut * c.speed, dur: info.to - info.from, speed: c.speed, volume: volumeAt(c, a), volAuto: exportVolume(c, a, b),
         fadeIn: cut > 0 ? 0 : c.fadeIn || 0, fadeOut: info.to < info.start + c.duration ? 0 : c.fadeOut || 0, fx: exportFx(c, a, b) });
     }
   });
@@ -64,7 +68,7 @@ async function prepareFrame(t) {
       if (!v.paused) v.pause();
       v.muted = true;
       const S = SRC.sourceOf(c, m);
-      const target = clamp(srcTime(c, t - info.start) - S.offset + 0.0005, 0, Math.max(0, S.dur - 0.002));
+      const target = clamp(srcTime(c, info.at(t)) - S.offset + 0.0005, 0, Math.max(0, S.dur - 0.002));
       waits.push(SRC.whenReady(v).then(() => SRC.seekExact(v, target)));
     } else if (c.kind === 'image') waits.push(SRC.imageReady(m));
   });
@@ -79,9 +83,10 @@ export async function exportVideo(opts, onProgress = () => {}, onPreview = null)
   const P = state.project;
   const [w, h] = exportDims(opts.short);
   const fps = opts.fps;
-  const dur = Math.min(projectDuration(), opts.maxDuration || Infinity);
-  if (dur <= 0) throw new Error('The timeline is empty');
+  const from = Math.max(0, opts.from || 0); const dur = Math.min(Math.min(projectDuration(), opts.to || Infinity) - from, opts.maxDuration || Infinity);
+  if (dur <= 0) return { ok: false, error: 'The timeline is empty.' };
   const frames = Math.max(1, Math.round(dur * fps));
+  const noLut = await lutsReady(walkClips); if (noLut.length) return { ok: false, error: `${noLut.join('\n')}\nChoose the file again on the layer's Effects tab, or turn the effect off.` };
   cancelFlag = false;
   pause();
   state.exporting = true;
@@ -97,13 +102,13 @@ export async function exportVideo(opts, onProgress = () => {}, onPreview = null)
     }
     id = await window.api.exportStart({
       output: opts.output, width: w, height: h, fps, format: opts.format, codec: opts.codec, encoder: opts.encoder,
-      bitrateMbps: opts.mbps, duration: frames / fps, audio: opts.audio ? audioSegments() : [],
+      bitrateMbps: opts.mbps, duration: frames / fps, audio: opts.audio ? audioSegments(from, from + dur) : [],
     });
     const bufs = [new Uint8Array(w * h * 4), new Uint8Array(w * h * 4)];
     let pending = null;
     for (let i = 0; i < frames; i++) {
       if (cancelFlag) break;
-      const t = i / fps;
+      const t = from + i / fps;
       await prepareFrame(t);
       const buf = bufs[i % 2];
       renderer.render(P, t, w, h, { mediaOf: media, pixels: buf, alpha: ALPHA_CODECS.has(opts.codec) });
@@ -142,9 +147,10 @@ export async function openExportDialog() {
   }
   const encs = await encoders();
   const o = {
-    short: prefs.short || 1080, fps: prefs.fps || P.fps || 30, format: prefs.format || 'mp4', codec: prefs.codec || 'h264',
+    // size, format and quality are habits and follow you; the frame rate and the slow AI options belong to one project
+    short: prefs.short || 1080, fps: (P.exp && P.exp.fps) || P.fps || 30, format: prefs.format || 'mp4', codec: prefs.codec || 'h264',
     quality: prefs.quality || 'rec', custom: prefs.custom || 20, audio: prefs.audio !== false, encoderPref: prefs.encoderPref || {},
-    interp: prefs.interp || 'off', enhance: prefs.enhance || 'off',
+    interp: (P.exp && P.exp.interp) || 'off', enhance: (P.exp && P.exp.enhance) || 'off', range: 'all',
   };
   const name = el('input', { type: 'text', value: P.name });
   const pathIn = el('input', { type: 'text', value: '' });
@@ -175,7 +181,11 @@ export async function openExportDialog() {
     return row;
   };
   const resRow = chipRow(RESOLUTIONS, 'short', (r) => r[1]);
-  const fpsRow = chipRow(FPS_LIST, 'fps', (f) => `${f}`);
+  const fpsRow = chipRow([...new Set([...FPS_LIST.filter((f) => Math.abs(f - o.fps) > 0.002), o.fps])].sort((a, b) => a - b), 'fps', fpsName);
+  const picked = selection().map((id) => findClip(id)).filter(Boolean).map((f) => [f.offset + f.clip.start, f.offset + f.clip.start + f.clip.duration]);
+  const span = picked.length ? [Math.max(0, Math.min(...picked.map((x) => x[0]))), Math.max(...picked.map((x) => x[1]))] : null;
+  const part = (v = o.range) => (v === 'sel' ? span : v === 'marks' ? markedSpan() : null);
+  const rangeRow = chipRow([['all', 'Everything'], ['sel', 'Selected layers\' time'], ['marks', 'Marked part (I, O)']], 'range', (r) => r[1], (v) => v !== 'all' && !part(v));
   const fmtRow = chipRow(FORMATS, 'format', (f) => f[1]);
   const codecRow = chipRow(CODECS, 'codec', (c) => c[1], (v) => !codecFits(o.format, v) || !encs.some((e) => e.codec === v));
   const qRow = chipRow([...QUALITY.map((q) => q[0]), 'custom'], 'quality', (q) => (q === 'custom' ? 'Custom' : QUALITY.find((x) => x[0] === q)[1]));
@@ -196,7 +206,7 @@ export async function openExportDialog() {
     return Math.max(1, Math.round(recommendedMbps(w, h, o.fps, o.codec) * QUALITY.find((q) => q[0] === o.quality)[2]));
   }
   function update() {
-    [resRow, fpsRow, fmtRow, codecRow, qRow].forEach((r) => r.draw());
+    [resRow, fpsRow, rangeRow, fmtRow, codecRow, qRow].forEach((r) => r.draw());
     const list = encs.filter((e) => e.codec === o.codec);
     const [w, h] = exportDims(o.short);
     const fits = (e) => Math.max(w, h) <= (e.maxWidth || 8192);
@@ -210,14 +220,14 @@ export async function openExportDialog() {
     else { const cpu = list.find((e) => fits(e) && !e.gpu); if (cpu) encSel.value = cpu.id; }
     const tooWide = pref && list.some((e) => e.id === pref && !fits(e));
     customIn.style.display = o.quality === 'custom' ? '' : 'none';
-    const d = projectDuration();
+    const d = part() ? part()[1] - part()[0] : projectDuration();
     const rate = o.codec.startsWith('prores') ? Math.round(recommendedMbps(w, h, o.fps, 'prores') * (o.codec === 'prores4444' ? 1.5 : 1)) : mbps();
     const clearBg = P.bg === 'transparent';
     const alphaNote = clearBg && !ALPHA_CODECS.has(o.codec)
       ? `<br><span class="warn-text">The background is transparent, but ${CODECS.find((c) => c[0] === o.codec)[1]} can't store transparency, so it will be black. Pick MOV + ProRes 4444 or WebM + VP9 to keep it.</span>`
       : clearBg ? '<br><span class="muted">Transparent background: kept in the file.</span>'
         : ALPHA_CODECS.has(o.codec) ? `<br><span class="muted">This codec can keep transparency, but the project background is ${bgName(P.bg).toLowerCase()} (Details tab), so the video is opaque.</span>` : '';
-    summary.innerHTML = `Output <b>${w} × ${h}</b> at <b>${o.fps} fps</b> · ${o.format.toUpperCase()} · ${CODECS.find((c) => c[0] === o.codec)[1]}<br>`
+    summary.innerHTML = `Output <b>${w} × ${h}</b> at <b>${fpsName(o.fps)} fps</b> · ${o.format.toUpperCase()} · ${CODECS.find((c) => c[0] === o.codec)[1]}<br>`
       + `Bitrate ≈ ${rate} Mbps · Length ${fmtTimecode(d, o.fps)} (${Math.round(d * o.fps)} frames) · Estimated size ≈ ${Math.max(1, Math.round((rate * d) / 8))} MB`
       + (o.fps > P.fps ? `<br><span class="muted">Note: the project is ${P.fps} fps; motion and effects are rendered at ${o.fps} fps.</span>` : '')
       + alphaNote
@@ -242,33 +252,45 @@ export async function openExportDialog() {
   const offOpt = (pick, key) => { pick.select.prepend(el('option', { value: 'off' }, 'Off')); pick.select.value = o[key]; pick.select.dispatchEvent(new Event('change')); };
   offOpt(interpPick, 'interp'); offOpt(enhPick, 'enhance');
 
+  // the technical choices sit behind one button, which stays as you left it
+  const adv = (label, title) => el('label', { class: 'exp-adv', title }, label);
+  const more = el('button', { class: 'btn ghost small' }); const grid = () => body.querySelector('.form-grid');
+  const drawMore = () => { more.textContent = prefs.more ? 'Fewer options' : 'More options…'; grid().classList.toggle('exp-more', !!prefs.more); };
+  more.onclick = () => { prefs.more = !prefs.more; savePrefs(); drawMore(); };
   body.append(el('div', { class: 'form-grid' },
     el('label', {}, 'Name'), name,
     el('label', {}, 'Export to'), el('div', { class: 'path' }, pathIn, el('button', { class: 'btn', onclick: async () => { const p = await window.api.pickExportPath(name.value || 'export', ext()); if (p) pathIn.value = p; } }, 'Browse…')),
     el('label', {}, 'Resolution'), resRow,
     el('label', {}, 'Frame rate'), fpsRow,
+    el('label', {}, 'Export'), rangeRow,
     el('label', {}, 'Format'), fmtRow,
-    el('label', {}, 'Codec'), codecRow,
-    el('label', {}, 'Encoder'), encSel,
-    el('label', {}, 'Bitrate'), el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } }, qRow, customIn, el('span', { class: 'muted small' }, o.quality === 'custom' ? 'Mbps' : '')),
+    more, el('span', {}),
+    adv('Codec', 'How the picture is packed. H.264 plays everywhere.'), codecRow,
+    adv('Encoder', 'What does the work: the processor (CPU) or the graphics card (faster).'), encSel,
+    adv('Bitrate', 'More = better picture and a bigger file.'), el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } }, qRow, customIn, el('span', { class: 'muted small' }, o.quality === 'custom' ? 'Mbps' : '')),
     el('label', {}, 'Audio'), el('label', { style: { display: 'flex', gap: '6px', alignItems: 'center', color: 'var(--text)' } }, audioCb, 'Include audio (AAC 320 kbps; Opus in WebM)'),
-    el('label', { title: 'Adds in-between frames to video clips whose frame rate (at their speed) is below the export frame rate' }, 'Smooth motion'), interpPick,
-    el('label', { title: 'Cleans and upscales video clips before they are composited' }, 'Enhance'), enhPick,
+    el('label', { class: 'exp-adv', title: 'Adds in-between frames to video clips whose frame rate (at their speed) is below the export frame rate' }, 'Smooth motion'), interpPick,
+    el('label', { class: 'exp-adv', title: 'Cleans and upscales video clips before they are composited' }, 'Enhance'), enhPick,
   ), ...(hasVideo ? [] : [el('div', { class: 'muted small', style: { marginTop: '8px' } }, 'Smooth motion and Enhance work on video clips; this project has none.')]), footage, summary);
+  drawMore();
+  if (o.interp !== 'off' || o.enhance !== 'off' || (o.encoderPref[o.codec] && !prefs.more && o.codec !== 'h264')) { prefs.more = true; drawMore(); }
   fix(); update();
 
-  const exportBtn = el('button', { class: 'btn accent' }, icon('export', 15), 'Export');
+  const exportBtn = el('button', { class: 'btn accent' }, icon('export', 15), 'Export video');
   const cancelBtn = el('button', { class: 'btn' }, 'Cancel');
   const foot = el('div', { class: 'modal-foot' }, cancelBtn, exportBtn);
   const modal = el('div', { class: 'modal' }, el('div', { class: 'modal-head' }, 'Export', el('button', { class: 'icon-btn', onclick: () => close() }, icon('x', 16))), body, foot);
   const back = el('div', { class: 'modal-back' }, modal);
   document.getElementById('modal-root').appendChild(back);
-  const close = () => { if (!state.exporting) back.remove(); };
+  const close = () => { if (!state.exporting) { back.remove(); window.removeEventListener('keydown', onEsc, true); } };
+  const onEsc = (e) => { if (!back.isConnected) window.removeEventListener('keydown', onEsc, true); else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+  window.addEventListener('keydown', onEsc, true);
   cancelBtn.onclick = close;
 
   exportBtn.onclick = async () => {
     if (!(await engineReady(o.interp)) || !(await engineReady(o.enhance))) { toast('Download or locate the AI engine first, or pick a built-in one.', 'warn'); return; }
-    Object.assign(prefs, { short: o.short, fps: o.fps, format: o.format, codec: o.codec, quality: o.quality, custom: o.custom, audio: o.audio, encoderPref: o.encoderPref, interp: o.interp, enhance: o.enhance });
+    P.exp = { fps: o.fps, interp: o.interp, enhance: o.enhance }; saveProject().catch(() => {});
+    Object.assign(prefs, { short: o.short, format: o.format, codec: o.codec, quality: o.quality, custom: o.custom, audio: o.audio, encoderPref: o.encoderPref });
     savePrefs();
     const output = pathIn.value.trim();
     if (!output) { toast('Choose where to save the file', 'warn'); return; }
@@ -297,12 +319,12 @@ export async function openExportDialog() {
       }
       pctx.putImageData(img, 0, 0);
     };
-    const res = await exportVideo({ output, short: o.short, fps: o.fps, format: o.format, codec: o.codec, encoder: encSel.value, mbps: mbps(), audio: o.audio, interp: o.interp, enhance: o.enhance },
+    const res = await exportVideo({ output, short: o.short, fps: o.fps, format: o.format, codec: o.codec, encoder: encSel.value, mbps: mbps(), audio: o.audio, interp: o.interp, enhance: o.enhance, ...(part() ? { from: part()[0], to: part()[1] } : {}) },
       (p) => {
         if (p.prep) { bar.style.width = `${((p.pct || 0) * 100).toFixed(1)}%`; stat.textContent = `Preparing footage (${Math.round((p.pct || 0) * 100)}%) · ${p.msg}`; return; }
         bar.style.width = `${((p.frame / p.frames) * 100).toFixed(1)}%`;
         stat.textContent = `Frame ${p.frame} / ${p.frames} · ${(p.frame / Math.max(p.elapsed, 0.01)).toFixed(1)} fps · ${Math.round(p.elapsed)}s elapsed · ~${Math.round(p.eta)}s left`;
-      }, onPreview);
+      }, onPreview).catch((e) => ({ ok: false, error: String(e.message || e) })); // never leave the window waiting
     foot.innerHTML = '';
     if (res.ok) {
       bar.style.width = '100%';

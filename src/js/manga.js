@@ -112,7 +112,7 @@ export async function cutPart() {
   const m = b && mediaById(b.mangaSrc || b.mediaId);
   if (!m) { toast('This project has no panel picture.', 'warn'); return; }
   const { openCutout } = await import('./cutout.js');
-  openCutout({ path: m.path, name: m.name, saveLabel: 'Add as part', onPart: (f) => addPart(f), onSaved: (f) => addPart(f) });
+  openCutout({ path: m.path, name: m.name, saveLabel: 'Add as part', takeSelection: true, onPart: (f) => addPart(f), onSaved: (f) => addPart(f) });
 }
 
 // Pivot (anchor) at a spot of the part's visible box, without moving the part on screen.
@@ -386,6 +386,9 @@ export function makePanel() {
   const g = groupClips([c.id]);
   if (!g) { toast('Select a picture on the timeline you are editing.', 'warn'); return; }
   g.name = `${c.name} (manga panel)`; g.manga = { loop: 4 };
+  // effects and in / out animations belong to the whole panel, or parts cut out later would come loose from the picture
+  g.effects = c.effects; c.effects = [];
+  for (const k of ['animIn', 'animOut']) if (c[k]) { g[k] = c[k]; c[k] = { type: 'none', dur: 0.5 }; }
   c.manga = 'base';
   select(g.id); commit();
   emit('mangaui');

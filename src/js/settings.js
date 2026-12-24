@@ -3,8 +3,9 @@
 import { el, icon, toast } from './util.js';
 import { state, emit, ASPECTS, saveProject } from './state.js';
 import { APPEARANCE, appearancePref, setAppearance, glowPref, setGlow, themePref, setThemePref, SIZES, sizePref, setSizePref } from './theme.js';
-import { rippleOn, setRipple, returnOnStop, setReturnOnStop, edgeMode, setEdgeMode } from './editprefs.js';
+import { rippleOn, setRipple, returnOnStop, setReturnOnStop, anchorAlt, setAnchorAlt, centerSnap, setCenterSnap, edgeMode, setEdgeMode } from './editprefs.js';
 import { sliderPrefs, SLIDER_SENS } from './slider.js';
+import { railNames } from './layout.js';
 import { mediaPrefs, saveMediaPrefs, scrubPref, setScrubPref } from './media.js';
 import { bgPicker, defaultBg, setDefaultBg, isTransparentBg } from './bgpick.js';
 import { shortcutsEditor } from './shortcuts.js';
@@ -114,6 +115,8 @@ function appearance() {
   show('look');
   return section('look', el('span', { class: 'appearance-heading' }, 'Appearance', more),
     el('div', { class: 'appearance-tabs' }, tabs), colorRow, glowRow, gallery,
+    row('Names under icons', 'Shows what each library tab is called.', toggle(railNames.get(), railNames.set)),
+    row('Slider direction', 'Which way raises a value when you drag a ruler.', select([['push', 'Right raises'], ['dial', 'Left raises (Alight Motion)']], sliderPrefs.dir, (v) => { sliderPrefs.dir = v; })),
     row('Interface size', 'Scales text, panels and icons together',
       select(SIZES.map(([f, label]) => [f, label]), sizePref(), v => setSizePref(Number(v)))));
 }
@@ -124,6 +127,9 @@ function editing() {
   sayBg(defaultBg());
   return section('editing', 'Editing',
     row('Ripple edits', 'Q, W and Delete close the gap they leave on that track.', toggle(rippleOn(), setRipple)),
+    row('Drag a layer by its middle', 'The cross there is the anchor, the point a layer turns around.',
+      select([['anchor', 'Moves the anchor'], ['layer', 'Moves the layer (Alt: the anchor)']], anchorAlt() ? 'layer' : 'anchor', (v) => setAnchorAlt(v === 'layer'))),
+    row('Snap to the middle', 'A layer you drag on the preview catches on the centre of the frame. Hold Alt to skip it.', toggle(centerSnap(), setCenterSnap)),
     row('Pause returns to start', 'Pausing puts the playhead back where playback began.', toggle(returnOnStop(), setReturnOnStop)),
     row('Scrub past the edge', 'What the timeline does when you drag the playhead off its edge.',
       select([['jump', 'Jump 75% of the view'], ['smooth', 'Scroll smoothly']], edgeMode(), setEdgeMode)),

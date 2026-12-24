@@ -1,5 +1,5 @@
 // Keying & Matte category (Chroma Key and Luma Key come from legacy.js).
-import { F, PX, PCT, ANG, COL, PT, BOOL, SEL, GBLUR, H, V, BLUR, ALPHA } from './core.js';
+import { F, PX, PCT, ANG, COL, PT, BOOL, SEL, SEED, GBLUR, H, V, BLUR, ALPHA } from './core.js';
 
 const K = 'Keying & Matte';
 const CBCR = 'vec2 CbCr(vec3 c){ return vec2(dot(c, vec3(-.1687, -.3313, .5)), dot(c, vec3(.5, -.4187, -.0813))); }';
@@ -30,6 +30,24 @@ void main(){
     col = mix(col, rep, sp * p_amount / 100.); }
   fragColor = pre(vec4(clamp(col, 0., 1.), c.a));
 }`,
+  },
+  {
+    // Fades in patch by patch, like animating a luma key, but the order comes from noise, so flat colours work too.
+    id: 'random_fade', name: 'Random Fade', cat: K, hint: 'Key Progress from 0 to 100 to fade the layer in, or 100 to 0 to fade it out.',
+    params: [PCT('progress', 'Progress', 50), PCT('size', 'Patch size', 12, 2, 100), PCT('soft', 'Softness', 15), PCT('detail', 'Follow picture', 40), SEED()],
+    passes: [
+      ...BLUR('min(LPX().x, LPX().y) * .05'),
+      // Follow picture: spots brighter than their surroundings come first. Only the difference counts, so a flat or an
+      // evenly bright picture still fades at the same pace.
+      { frag: `void main(){
+  vec4 c = texture(u_orig, v_uv); vec2 lp = LPX(); vec2 q = (U2L(v_uv) - .5) * lp / (min(lp.x, lp.y) * p_size / 100.) + p_seed * vec2(37.7, 91.3) + 400.;
+  q += (vec2(vnoise(q * .7 + 9.2), vnoise(q * .7 + 53.8)) - .5) * 1.6;
+  float n = 1. / (1. + exp(-(fbm(q, 4.) - .494) * 14.)); // noise gathers around .5: spread it out so equal steps uncover equal areas
+  n = clamp(n - (luma(unpre(c).rgb) - luma(unpre(T(v_uv)).rgb)) * p_detail / 100. * 1.5, 0., 1.);
+  float f = max(p_soft / 100., .004); float t = p_progress / 100. * (1. + f);
+  fragColor = c * smoothstep(n, n + f, t);
+}` },
+    ],
   },
   {
     id: 'luma_stamper', name: 'Luma Stamper', cat: K,

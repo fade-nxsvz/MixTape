@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('api', {
 
   newProjectPath: (name) => inv('project:newPath', name),
   writeProject: (p, json) => inv('project:write', p, json),
+  writeProjectClosing: (p, json) => ipcRenderer.sendSync('project:writeClosing', p, json),
   readProject: (p) => inv('project:read', p),
   openProjectDialog: () => inv('project:openDialog'),
   saveAsDialog: (name) => inv('project:saveAsDialog', name),
@@ -70,6 +71,7 @@ contextBridge.exposeInMainWorld('api', {
   bgInstall: (id) => inv('bg:install', id),
   bgRun: (model, input, quality) => inv('bg:run', { model, input, quality }),
   bgPickImage: () => inv('bg:pickImage'),
+  pickLut: () => inv('lut:pick'),
   bgSave: (base, data, suffix) => inv('bg:save', base, data, suffix),
   bgWarm: (id) => inv('bg:warm', id),
   samInstall: () => inv('sam:install'),
@@ -124,6 +126,7 @@ contextBridge.exposeInMainWorld('api', {
   selftestReport: (r) => inv('selftest:report', r),
   selftestShot: (name) => inv('selftest:shot', name),
   selftestResize: (w, h) => inv('selftest:resize', w, h),
+  selftestColour: (f, w, h, matrix, tag) => inv('selftest:colour', f, w, h, matrix, tag),
   selftestSave: (name, data) => inv('selftest:save', name, data),
   selftestAlpha: (file) => inv('selftest:alpha', file),
   beatModelStatus: () => inv('beats:status'),

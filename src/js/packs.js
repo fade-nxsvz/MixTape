@@ -11,6 +11,7 @@
 import { state, on, emit, commit, saveProject } from './state.js';
 import { el, icon, toast, uid } from './util.js';
 import { listPresets } from './userpresets.js';
+import { LOOKS, layersOf } from './looks.js';
 import * as SRC from './sources.js';
 
 export const PACK_EXT = 'mtpack';
@@ -79,7 +80,8 @@ export async function openPresetExport(preselect = []) {
   const all = await listPresets(true);
   if (!all.length) { toast('No presets yet. Save some layers as a preset first.', 'warn'); return; }
   const picked = new Set(preselect.length ? preselect : all.map((p) => p.id));
-  const groups = [['Layers', all.filter((p) => p.pack && !(p.kinds || []).every((k) => k === 'audio'))], ['Audio', all.filter((p) => p.pack && (p.kinds || []).length && p.kinds.every((k) => k === 'audio'))], ['Graphs', all.filter((p) => p.type === 'graph')]];
+  const groups = [['Layers', all.filter((p) => p.pack && p.type !== 'transition' && !(p.kinds || []).every((k) => k === 'audio'))], ['Audio', all.filter((p) => p.pack && (p.kinds || []).length && p.kinds.every((k) => k === 'audio'))], ['Graphs', all.filter((p) => p.type === 'graph')],
+    ['Transitions', all.filter((p) => p.type === 'transition')], ...Object.entries(LOOKS).map(([k, label]) => [label, all.filter((p) => p.type === 'look' && p.kind === k)])];
   const count = el('span', {});
   const go = el('button', { class: 'btn primary' });
   const sync = () => { count.textContent = `${picked.size} of ${all.length} selected`; go.textContent = `Export ${picked.size}`; go.disabled = !picked.size; };
@@ -138,7 +140,11 @@ function readPack(json) {
   return p;
 }
 
-// Import a pack: a project opens as a new project, presets are added to Library › Presets.
+const isLook = (p) => p.type === 'look' && !!LOOKS[p.kind] && [].concat(layersOf(p)).every((l) => l && Array.isArray(l.effects) && l.effects.every((e) => e && typeof e.type === 'string'));
+// Two presets with the same content: everything but their id, thumbnail and when they were imported
+const contentOf = (p) => { const { id, thumb, thumbV, imported, ...rest } = sharePreset(p); return JSON.stringify(rest); };
+
+// Import a pack: a project opens as a new project; presets, transitions and looks go to their own tabs.
 // openProject(path) opens a saved project (home.js passes its own, so this module needn't import it).
 export async function importPack(file, { openProject } = {}) {
   file = file || await window.api.packOpenDialog();
@@ -159,21 +165,31 @@ export async function importPack(file, { openProject } = {}) {
     toast(lost ? `Opened "${P.name}". ${lost} media file${lost > 1 ? 's are' : ' is'} missing: find ${lost > 1 ? 'them' : 'it'} in Media (marked Missing) and click Locate.` : `Opened "${P.name}" with all its media.`, lost ? 'warn' : 'ok', lost ? 9000 : 4000);
     return { kind: 'project', path, lost };
   }
-  const have = new Set((await listPresets(true)).map((p) => p.id));
-  let lost = 0; let n = 0;
+  const mine = await listPresets(true);
+  const have = new Set(mine.map((p) => p.id)); const same = new Set(mine.map(contentOf));
+  let lost = 0; let n = 0; let looks = 0; let dup = 0; let bad = 0;
   for (const raw of pack.presets) {
-    if (!raw || (!raw.pack && raw.type !== 'graph')) continue;
+    const rows = raw && raw.pack && raw.pack.rows;
+    if (!raw || (raw.pack ? !(Array.isArray(rows) && rows.every((r) => r && Array.isArray(r.clips))) : raw.type !== 'graph' && !isLook(raw))) { bad++; continue; }
+    if (same.has(contentOf(raw))) { dup++; continue; }
+    same.add(contentOf(raw));
     const p = clone(raw);
     if (!p.id || have.has(p.id)) p.id = uid(p.type === 'graph' ? 'crv' : 'pre');
     if (p.pack) lost += await relink(p.pack.media || [], dirs);
     p.imported = Date.now();
     await window.api.savePreset(p);
-    have.add(p.id); n++;
+    have.add(p.id); if (p.type === 'look') looks++; else n++;
   }
   await listPresets(true);
   emit('presets');
-  toast(`Added ${n} preset${n === 1 ? '' : 's'} to Library › Presets.${lost ? ` ${lost} media file${lost > 1 ? 's' : ''} they use ${lost > 1 ? 'were' : 'was'} not found; they show as placeholders until you locate them in Media.` : ''}`, lost ? 'warn' : 'ok', lost ? 8000 : 4000);
-  return { kind: 'presets', count: n, lost };
+  const many = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
+  const added = [n && many(n, 'preset'), looks && many(looks, 'look')].filter(Boolean).join(' and ');
+  toast([added ? `Added ${added}.` : 'Nothing new was added.',
+    dup && `${dup} ${dup === 1 ? 'was' : 'were'} already here.`,
+    bad && `${bad} could not be read by this MixTape.`,
+    lost && `${many(lost, 'media file')} they use ${lost > 1 ? 'were' : 'was'} not found; they show as placeholders until you locate them in Media.`].filter(Boolean).join(' '),
+  lost || bad ? 'warn' : 'ok', lost || bad ? 8000 : 4000);
+  return { kind: 'presets', count: n + looks, looks, dup, bad, lost };
 }
 
 // ---------- missing media ----------

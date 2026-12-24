@@ -225,6 +225,7 @@ async function probeFile(file) {
       hasVideo: !!v, hasAudio: !!a,
       width: v ? v.width : 0, height: v ? v.height : 0, rotation: rot,
       fps: fr ? (Number(fr[0]) / (Number(fr[1]) || 1)) || 0 : 0, fpsStr: v ? (v.avg_frame_rate && v.avg_frame_rate !== '0/0' ? v.avg_frame_rate : v.r_frame_rate) : null,
+      colorSpace: v ? v.color_space : null, colorPrimaries: v ? v.color_primaries : null, colorTransfer: v ? v.color_transfer : null,
       vcodec: v ? v.codec_name : null, acodec: a ? a.codec_name : null,
       format: j.format && j.format.format_name,
     };
@@ -412,12 +413,37 @@ ipcMain.handle('project:newPath', async (e, name) => {
   do { p = path.join(projectsDir(), (n ? `${base} ${n}` : base) + '.mixtape'); n++; } while (fs.existsSync(p));
   return p;
 });
+let writeNo = 0;
+const closingWrites = new Map(); // file -> the number of its last save made while closing
 ipcMain.handle('project:write', async (e, file, json) => {
+  const n = ++writeNo;
   await fsp.mkdir(path.dirname(file), { recursive: true });
   const tmp = file + '.tmp';
   await fsp.writeFile(tmp, json, 'utf8');
+  if ((closingWrites.get(file) || 0) > n) { await fsp.rm(tmp, { force: true }); return true; } // a newer save went first
   await fsp.rename(tmp, file);
   return true;
+});
+// The save made while the window closes: the page waits for it, because an ordinary one is cut off when the app quits.
+// Answers false when it failed: the window then stays open, and the question below can still close it.
+let askingClose = false;
+ipcMain.on('project:writeClosing', (e, file, json) => {
+  try {
+    const tmp = file + '.closing.tmp';
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, json, 'utf8');
+    fs.renameSync(tmp, file);
+    closingWrites.set(file, ++writeNo);
+    e.returnValue = true;
+  } catch (err) {
+    e.returnValue = !!SELFTEST;
+    if (SELFTEST || askingClose) return;
+    askingClose = true;
+    dialog.showMessageBox(win, {
+      type: 'warning', title: 'MixTape', message: "MixTape couldn't save your last changes.", detail: String(err.message || err),
+      buttons: ['Keep MixTape open', 'Close anyway'], defaultId: 0, cancelId: 0, noLink: true,
+    }).then((r) => { if (r.response === 1 && win && !win.isDestroyed()) win.destroy(); }).finally(() => { askingClose = false; });
+  }
 });
 ipcMain.handle('project:read', async (e, file) => fsp.readFile(file, 'utf8'));
 ipcMain.handle('project:openDialog', async () => {
@@ -438,11 +464,15 @@ ipcMain.handle('project:list', async () => {
       try {
         const st = await fsp.stat(p);
         const j = JSON.parse(await fsp.readFile(p, 'utf8'));
-        out.push({ path: p, name: j.name || f, mtime: st.mtimeMs, thumb: j.thumb || null, duration: j.durationCache || 0, width: j.width, height: j.height });
+        out.push({ path: p, name: j.name || f, mtime: st.mtimeMs, thumb: j.thumb || null, duration: j.durationCache || 0, width: j.width, height: j.height, fps: j.fps });
       } catch { /* skip broken */ }
     }
     return out.sort((a, b) => b.mtime - a.mtime);
   } catch { return []; }
+});
+ipcMain.handle('lut:pick', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose a LUT', properties: ['openFile'], filters: [{ name: 'LUT (.cube)', extensions: ['cube'] }] });
+  return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle('project:trash', async (e, file) => { if (file && file.endsWith('.mixtape')) await shell.trashItem(file); return true; });
 
@@ -783,7 +813,8 @@ function buildExportArgs(o, filterFile) {
   let nextInput = segs.length + 1;
   const vfmt = pixFmt(o.codec);
   // RGB to YUV with the HD (BT.709) matrix; tagged below, or players guess and shift the colours.
-  const filters = [`[0:v]vflip,scale=out_color_matrix=bt709:out_range=tv,format=${vfmt}[vout]`];
+  // setparams: newer ffmpeg takes the tags from the frames and drops the -color_primaries and -color_trc flags.
+  const filters = [`[0:v]vflip,scale=out_color_matrix=bt709:out_range=tv,format=${vfmt},setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv[vout]`];
   const ff = ffFilters || new Set();
   if (segs.length) {
     const labels = [];
@@ -942,6 +973,13 @@ ipcMain.handle('selftest:alpha', async (e, file) => {
   let min = 255; let max = 0;
   for (let i = 3; i < b.length; i += 4) { min = Math.min(min, b[i]); max = Math.max(max, b[i]); }
   return { probe, min, max };
+});
+// One second of pure green written with a given matrix, with or without saying so in the file.
+ipcMain.handle('selftest:colour', async (e, file, w, h, matrix, tag) => {
+  if (!SELFTEST) return false;
+  const r = await run(FFMPEG, ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=c=0x00FF00:s=${w}x${h}:r=30:d=1,format=rgb24`,
+    '-vf', `scale=out_color_matrix=${matrix}:out_range=tv,format=yuv420p,setparams=colorspace=${tag || 'unknown'}`, '-c:v', 'libx264', '-crf', '10', file]);
+  return r.code === 0;
 });
 ipcMain.handle('selftest:report', async (e, report) => {
   if (!SELFTEST) return false;

@@ -7,9 +7,11 @@ import { listPresets } from './userpresets.js';
 import { pictureMedia } from './transitions.js';
 import { scaleKeys } from './keyframes.js';
 import { autoCutout } from './cutout.js';
+import { starters } from './starters.js';
+import { seeThrough } from './media.js';
 
 export const LOOKS = { cc: 'CC', aura: 'Aura', shake: 'Shake' };
-export const listLooks = async (kind) => (await listPresets()).filter((p) => p.type === 'look' && (!kind || p.kind === kind));
+export const listLooks = async (kind) => [...(await listPresets()).filter((p) => p.type === 'look' && (!kind || p.kind === kind)), ...starters('look', kind)];
 // "CC 1", "Aura 2": the first number no saved name has taken
 export function nextName(word, names) {
   let n = 1; while (names.includes(`${word} ${n}`)) n++;
@@ -69,7 +71,11 @@ export async function applyLook(preset) {
     }
   } else {
     if (!picked.length) { toast(`Select the layer to give the ${LOOKS[preset.kind].toLowerCase()} to.`, 'warn'); return false; }
-    if (preset.kind === 'shake' || (around() === 'frame' && !preset.behind)) picked.forEach((c) => c.effects.push(...copyEffects(preset, c.duration)));
+    if (preset.kind === 'shake' || (around() === 'frame' && !preset.behind)) {
+      // a ready-made shake hides its gaps with Tiles; a saved one stays as it was made
+      const bare = await Promise.all(picked.map((c) => preset.starter && preset.kind === 'shake' && seeThrough(c)));
+      picked.forEach((c, i) => c.effects.push(...copyEffects(preset, c.duration).filter((e) => !bare[i] || e.type !== 'am_tile')));
+    }
     else if (around() === 'frame') picked.forEach((c) => below(grow(copyClip(c, preset.name, { effects: [...deepClone(c.effects), ...copyEffects(preset, c.duration)] })), c));
     else {
       const pictures = picked.filter((c) => c.kind === 'image' && media(c.mediaId));

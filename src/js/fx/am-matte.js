@@ -1,10 +1,10 @@
 // Alight Motion controls for Opacity, Keying & Matte and Repeat. See am.js for how ADAPT / AM_FX work. The shaders are MixTape's own.
-import { PT, BOOL, SEL, INT, COL, ALPHA } from './core.js';
+import { PT, BOOL, SEL, INT, COL, ALPHA, withDistMap } from './core.js';
 import { ADAPT, AM_FX, N, P100, A, PW, YUV } from './am.js';
 
 const O = 'Opacity';
 const K = 'Keying & Matte';
-const fx = (cat) => (id, replaces, name, params, frag, extra = {}) => AM_FX.push({ id, replaces, name, cat, params, frag, ...extra });
+const fx = (cat) => (id, replaces, name, params, frag, extra = {}) => AM_FX.push({ id, replaces, name, cat, params, ...(frag && /dist(Out|In)\(/.test(frag) ? { passes: withDistMap(frag) } : { frag }), ...extra });
 const op = fx(O);
 const key = fx(K);
 const SC = 'length(u_res) / 1448.15';

@@ -23,6 +23,32 @@ export const BOOL = (k, n, d = false) => ({ k, n, t: 'b', d });
 export const SEL = (k, n, opts, d = 0) => ({ k, n, t: 's', opts, d });
 export const STR = (k, n, d = '') => ({ k, n, t: 'str', d });
 export const LAYER = (k, n) => ({ k, n, t: 'l', d: '' });
+// distOut / distIn below search 768 places for every pixel, which is slow at large radii. For an effect that uses one of
+// them on its own pixel, this makes a map first instead: every pixel learns its nearest seed (a pixel of the shape, or
+// for distIn one outside it) in 12 light passes (jump flooding), and the effect reads one value. Seeds are packed as two
+// bytes per axis, so the map also works in 8-bit targets.
+const SEEDS = `vec2 GETS(vec4 c){ vec4 b = floor(c * 255. + .5); return vec2(b.x * 256. + b.y, b.z * 256. + b.w); }
+vec4 PUTS(vec2 s){ return vec4(floor(s.x / 256.), mod(s.x, 256.), floor(s.y / 256.), mod(s.y, 256.)) / 255.; }
+const vec2 NONE = vec2(65535.);
+`;
+export function withDistMap(frag) {
+  const inside = frag.includes('distIn(');
+  const seed = `${SEEDS}void main(){ float a = texelFetch(u_tex, ivec2(gl_FragCoord.xy), 0).a; fragColor = PUTS(a ${inside ? '<=' : '>'} .5 ? floor(gl_FragCoord.xy) : NONE); }`;
+  const step = `${SEEDS}void main(){ ivec2 p = ivec2(gl_FragCoord.xy); ivec2 top = ivec2(u_res) - 1; vec2 best = NONE; float bd = 1e12; int st = int(u_dir.x);
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { ivec2 q = p + ivec2(i, j) * st; if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, top))) continue;
+    vec2 s = GETS(texelFetch(u_tex, q, 0)); if (s.x > 60000.) continue; vec2 d = s - vec2(p); float l = dot(d, d); if (l < bd) { bd = l; best = s; } }
+  fragColor = PUTS(best); }`;
+  // the seed pixel's own coverage places the edge inside it, which keeps the distance smooth along curves
+  const read = `${SEEDS}float DMAP(float R){ vec2 p = floor(gl_FragCoord.xy); float me = texelFetch(u_tex, ivec2(p), 0).a; if (me ${inside ? '<=' : '>'} .5) return 0.;
+  vec2 s = GETS(texelFetch(u_aux, ivec2(p), 0)); float d = R;
+  if (s.x < 60000.) { float a = texelFetch(u_tex, ivec2(s), 0).a; d = max(.01, length(s - p) - ${inside ? '(.5 - a)' : '(a - .5)'}); }
+  ${inside ? 'vec2 q = p + .5; vec2 e = min(q, u_res - q); d = min(d, min(e.x, e.y));' : ''}
+  return min(d, R); }
+`;
+  const steps = [1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1, 1];
+  return [{ frag: seed }, ...steps.map((n) => ({ frag: step, u: { u_dir: [n, 0] }, drop: true })), { in: -1, aux: [steps.length], frag: read + frag.replace(/dist(Out|In)\(v_uv, /g, 'DMAP(') }];
+}
+
 export const EDGES = (d = 0) => SEL('edges', 'Edges', ['Transparent', 'Repeat edge pixels', 'Mirror', 'Tile'], d);
 export const SEED = () => INT('seed', 'Seed', 0, 0, 100);
 

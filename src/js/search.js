@@ -8,6 +8,7 @@ import { FILTERS } from './presets.js';
 import { applyEffect, applyFilter } from './ops.js';
 import { openPicker, KINDS } from './transui.js';
 import { addMediaClip } from './media.js';
+import { starters } from './starters.js';
 import { listPresets, insertPreset } from './userpresets.js';
 
 let presetCache = [];
@@ -15,10 +16,10 @@ const KIND_LABEL = { effect: 'Effect', transition: 'Transition', filter: 'Filter
 
 function candidates() {
   const out = [];
-  for (const e of EFFECTS) out.push({ kind: 'effect', id: e.id, label: e.name, sub: e.cat || '', apply: () => applyEffect(e.id) });
-  for (const p of presetCache.filter((x) => x.type === 'transition')) out.push({ kind: 'transition', id: p.id, label: p.name, sub: KINDS[p.kind] || '', apply: () => openPicker(p) });
+  for (const e of EFFECTS) if (!e.hidden) out.push({ kind: 'effect', id: e.id, label: e.name, sub: e.cat || '', apply: () => applyEffect(e.id) });
+  for (const p of [...presetCache.filter((x) => x.type === 'transition'), ...starters('transition')]) out.push({ kind: 'transition', id: p.id, label: p.name, sub: KINDS[p.kind] || '', apply: () => openPicker(p) });
   for (const f of FILTERS) out.push({ kind: 'filter', id: f.name, label: f.name, sub: 'Filter', apply: () => applyFilter(f.name, 100) });
-  for (const p of presetCache.filter((x) => x.type === 'look')) out.push({ kind: 'preset', id: p.id, label: p.name, sub: { cc: 'CC', aura: 'Aura', shake: 'Shake' }[p.kind], apply: () => applyLook(p) });
+  for (const p of [...presetCache.filter((x) => x.type === 'look'), ...starters('look')]) out.push({ kind: 'preset', id: p.id, label: p.name, sub: { cc: 'CC', aura: 'Aura', shake: 'Shake' }[p.kind], apply: () => applyLook(p) });
   for (const p of presetCache.filter((x) => x.type !== 'transition' && x.type !== 'look')) out.push({ kind: 'preset', id: p.id, label: p.name || 'Preset', sub: 'Preset', apply: () => insertPreset(p) });
   if (state.project) for (const m of state.project.media) out.push({ kind: 'media', id: m.id, label: m.name, sub: m.type, apply: () => addMediaClip(m) });
   return out;

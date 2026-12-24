@@ -1,5 +1,6 @@
 // Color & Light category (new effects; the rest come from legacy.js).
 import { F, INT, PX, PCT, ANG, COL, PT, BOOL, SEL, COLOR, GEN, GEN_PARAMS, GBLUR, H, V, BLUR, BLUR_FROM } from './core.js';
+import { curvesLut, cubeLut } from '../luts.js';
 
 const C = 'Color & Light';
 const BLENDS = ['Normal', 'Multiply', 'Screen', 'Overlay', 'Soft light', 'Add', 'Color'];
@@ -12,6 +13,21 @@ const BLENDFN = `vec3 BL(vec3 a, vec3 b, float mode){ int m = int(mode + .5);
   return b; }`;
 
 export const COLOR_FX = [
+  {
+    id: 'rgb_curves', name: 'RGB Curves', cat: C, lut: curvesLut,
+    params: ['all', 'red', 'green', 'blue'].map((k) => ({ k, n: k, t: 'cv', d: [[0, 0], [1, 1]] })),
+    frag: `uniform sampler2D u_lut; float Q(float v){ return clamp(v, 0., 1.) * 255. / 256. + .5 / 256.; }
+void main(){ vec4 c = unpre(T(v_uv)); fragColor = pre(vec4(texture(u_lut, vec2(Q(c.r), .5)).r, texture(u_lut, vec2(Q(c.g), .5)).g, texture(u_lut, vec2(Q(c.b), .5)).b, c.a)); }`,
+  },
+  {
+    id: 'lut_file', name: 'LUT (.cube)', cat: C, lut: cubeLut,
+    params: [{ k: 'file', n: 'File', t: 'file', d: '' }, PCT('strength', 'Strength', 100)],
+    // the cube lies in the texture as n slices side by side; blue falls between two of them
+    frag: `uniform sampler2D u_lut; vec3 SL(vec3 c, float n, float b){ return texture(u_lut, vec2((b * n + .5 + c.r * (n - 1.)) / (n * n), (.5 + c.g * (n - 1.)) / n)).rgb; }
+void main(){ vec4 c = unpre(T(v_uv)); float n = float(textureSize(u_lut, 0).y); if (n < 2.) { fragColor = T(v_uv); return; }
+  vec3 q = clamp(c.rgb, 0., 1.); float b = q.b * (n - 1.); float b0 = min(floor(b), n - 2.); vec3 r = mix(SL(q, n, b0), SL(q, n, b0 + 1.), b - b0);
+  fragColor = pre(vec4(mix(c.rgb, r, p_strength / 100.), c.a)); }`,
+  },
   {
     id: 'bump_map', name: 'Bump Map', cat: C,
     params: [SEL('source', 'Height from', ['Layer brightness', 'Layer alpha', 'Background brightness']), F('height', 'Height', 4, 0, 40), ANG('angle', 'Light angle', 135),

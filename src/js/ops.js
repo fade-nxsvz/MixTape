@@ -20,7 +20,7 @@ export function newEffect(type, overrides = {}, { am = false } = {}) {
     if (!p.k) continue;
     let v = overrides[p.k] ?? p.d;
     if (p.t === 'c' && typeof v === 'string') v = hexToRgba(v);
-    params[p.k] = prop(Array.isArray(v) ? v.slice() : v);
+    params[p.k] = prop(Array.isArray(v) ? v.map((x) => (Array.isArray(x) ? x.slice() : x)) : v);
   }
   const fx = { id: uid('fx'), type, enabled: true, params };
   if (ui) fx.ui = 1;

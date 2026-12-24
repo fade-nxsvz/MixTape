@@ -1,7 +1,7 @@
 // Copy / paste of whole layers, and "Paste attributes": copy chosen characteristics of one layer onto others.
 import { state, findClip, ctxTracks, walkClips, placeClip, addTrack, reIdClip, dropStrayParent, select, commit, selection, localNow, media as mediaById } from './state.js';
 import { EFFECT_MAP } from './effects.js';
-import { evalProp, prop, scaleKeys } from './keyframes.js';
+import { evalProp, prop, scaleKeys, remapped } from './keyframes.js';
 import { el, icon, deepClone, toast, uid, clamp } from './util.js';
 
 // ---------- packing layers (shared with saved presets) ----------
@@ -138,7 +138,11 @@ export function applyAttributes(src, dst, opts, srcTime = attrSourceTime) {
     dst.volume = pc(src.volume); dst.fadeIn = src.fadeIn; dst.fadeOut = src.fadeOut; dst.muted = src.muted;
     dst.audioFx = src.audioFx ? Object.fromEntries(Object.entries(src.audioFx).map(([k, v]) => [k, pc(v)])) : undefined;
   }
-  if (opts.speed && src.speed !== dst.speed) {
+  if (opts.speed && remapped(src) && dst.kind === 'video') { // a speed ramp, stretched to this clip and starting where this clip starts
+    const m = mediaById(dst.mediaId); const k = dst.duration / src.duration; const from = evalProp(src.remap, 0); const to = remapped(dst) ? evalProp(dst.remap, 0) : dst.in || 0;
+    dst.remap = deepClone(src.remap);
+    dst.remap.k.forEach((q) => { q.t *= k; q.v = clamp(to + (q.v - from) * k, 0, (m && m.duration) || Infinity); });
+  } else if (opts.speed && src.speed !== dst.speed) {
     const m = dst.mediaId ? mediaById(dst.mediaId) : null;
     const old = dst.speed || 1; dst.speed = src.speed;
     scaleKeys(dst, old / dst.speed);

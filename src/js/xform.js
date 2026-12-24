@@ -38,7 +38,7 @@ export function effectMods(clip, lt, ctx) {
     const def = EFFECT_MAP[fx.type];
     if (!def.xform) continue;
     const P = evalParams(def, fx, lt);
-    const r = def.xform(P, { ...ctx, lt, clip, dur: clip.duration });
+    const r = def.xform(P, { ...ctx, lt, clip, fx, dur: clip.duration });
     if (!r) continue;
     if (r.pre) pre = mul(pre, r.pre);
     if (r.post) post = mul(post, r.post);

@@ -1,5 +1,5 @@
 // Saved layer presets: build a layer (or several) once, save it, then drag it onto any project with every setting intact.
-import { state, emit, select, commit, selection, localNow, makeClip, walkClips } from './state.js';
+import { state, emit, select, commit, selection, findClip, localNow, makeClip, walkClips } from './state.js';
 import { packClips, unpackClips } from './clipboard.js';
 import { renderer } from './player.js';
 import { el, icon, toast, uid, mediaUrl } from './util.js';
@@ -125,7 +125,7 @@ async function layerThumb(pack, dims) {
       const m = c.mediaId && mediaOf(c.mediaId);
       if (!m || t0 < c.start || t0 >= c.start + c.duration) return;
       if (c.kind === 'video') {
-        const v = SRC.mediaElFor(c, m); borrowed.push(c.id);
+        const v = SRC.mediaElFor(c, m); borrowed.push(SRC.elKey(c));
         v.muted = true; if (!v.paused) v.pause();
         const S = SRC.sourceOf(c, m);
         const target = Math.max(0, Math.min(srcTime(c, t0 - c.start) - S.offset + 0.0005, Math.max(0, S.dur - 0.002)));
@@ -201,6 +201,16 @@ export function insertPreset(preset, start = localNow(), trackId) {
   const added = unpackClips(preset.pack, start, trackId);
   if (added.length) { select(added[added.length - 1].id); added.slice(0, -1).forEach((c) => state.multi.push(c.id)); commit(); }
   return added;
+}
+// The look of a preset's top layer on the selected layers; where they are and what they show stays.
+export async function applyPresetLook(p) {
+  const src = p.pack && p.pack.rows.flatMap((r) => r.clips).find((c) => c.kind !== 'audio' && c.kind !== 'null');
+  const to = selection().map((id) => findClip(id)).filter(Boolean).map((f) => f.clip).filter((c) => !['audio', 'camera', 'null'].includes(c.kind));
+  if (!to.length) { toast('Select the layers that should get this look first. A click on the preset itself adds its layers instead.', 'warn', 6000); return; }
+  if (!src) return;
+  const { applyAttributes } = await import('./clipboard.js');
+  for (const c of to) applyAttributes(src, c, { effects: true, opacity: true, anims: true, text: true, shape: true, keys: true }, 0);
+  commit(); toast(`"${p.name}" is on ${to.length} layer${to.length === 1 ? '' : 's'}.`, 'ok');
 }
 export async function insertPresetById(id, start, trackId) {
   const p = (await listPresets()).find((x) => x.id === id);

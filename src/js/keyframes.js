@@ -27,6 +27,7 @@ export const EASINGS = {
   elastic: { label: 'Elastic', f: (x) => (x === 0 ? 0 : x === 1 ? 1 : Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * ((2 * PI) / 3)) + 1) },
   hold: { label: 'Hold', f: () => 0 },
   bezier: { label: 'Custom curve (graph editor)', f: (x) => x },
+  points: { label: 'Custom points (graph editor)', f: (x) => x },
   stutter: { label: 'Stutter', f: (x) => stutterFit(x, 4) },
   steps: { label: 'Steps', f: (x) => stepsW(x, 0.25) },
   cyclic: { label: 'Cyclic', f: (x) => cyclicW(x, 1 / 3, 0.5, 1) },
@@ -130,8 +131,13 @@ export const stutterCount = (key, span) => Math.max(1, Math.round(((key.p && key
 // y may leave 0..1 for overshoot. Stored on the key as b: [x1, y1, x2, y2].
 export function bezierEase(b, x) {
   const [x1, y1, x2, y2] = b;
-  const cx = 3 * x1; const bx = 3 * (x2 - x1) - cx; const ax = 1 - cx - bx;
   const cy = 3 * y1; const by = 3 * (y2 - y1) - cy; const ay = 1 - cy - by;
+  const s = bezierT(x1, x2, x);
+  return ((ay * s + by) * s + cy) * s;
+}
+// How far along that bezier (0..1) its x is reached
+export function bezierT(x1, x2, x) {
+  const cx = 3 * x1; const bx = 3 * (x2 - x1) - cx; const ax = 1 - cx - bx;
   const X = (s) => ((ax * s + bx) * s + cx) * s;
   const dX = (s) => (3 * ax * s + 2 * bx) * s + cx;
   let s = x;
@@ -140,7 +146,17 @@ export function bezierEase(b, x) {
     let lo = 0; let hi = 1; s = x;
     for (let i = 0; i < 40; i++) { const v = X(s); if (Math.abs(v - x) < 1e-6) break; if (v < x) lo = s; else hi = s; s = (lo + hi) / 2; }
   }
-  return ((ay * s + by) * s + cy) * s;
+  return s;
+}
+// A curve made of points with handles (curvepoints.js), at u. Handles never reach past the neighbouring point.
+export function pointsValue(pts, u) {
+  const n = pts.length - 1;
+  if (u >= 1) return pts[n].y;
+  let i = n - 1; while (i > 0 && u < pts[i].x) i--;
+  const a = pts[i]; const b = pts[i + 1]; const w = b.x - a.x;
+  if (!(w > 1e-9)) return b.y;
+  const s = bezierT(clamp(a.ox, 0, w) / w, 1 + clamp(b.ix, -w, 0) / w, clamp((u - a.x) / w, 0, 1)); const t = 1 - s;
+  return t * t * t * a.y + 3 * t * t * s * (a.y + a.oy) + 3 * t * s * s * (b.y + b.iy) + s * s * s * b.y;
 }
 // Bezier handles that resemble each preset, used when you start shaping a preset in the graph editor.
 export const BEZIER_OF = {
@@ -151,6 +167,7 @@ export const BEZIER_OF = {
 // span: the stretch's length in seconds (stutter bounces a set number of times per second).
 export function easeValue(key, u, span = 1) {
   if (key.e === 'bezier' && key.b) return bezierEase(key.b, u);
+  if (key.e === 'points' && key.pts) return pointsValue(key.pts, u);
   const p = key.p;
   switch (key.e) {
     case 'stutter': return stutterFit(u, stutterCount(key, span));
@@ -191,16 +208,41 @@ export function evalProp(p, t) {
   return mix(a.v, b.v, easeValue(a, u, span));
 }
 
+// The property added up from 0 to t: a keyframed Frequency (Hz) gives the swings made so far.
+export function integralProp(p, t) {
+  const k = p && typeof p === 'object' ? p.k : null;
+  if (!k || !k.length) return (Number(evalProp(p, 0)) || 0) * t;
+  if (p.cyc > 0 && t > p.cyc) return Math.floor(t / p.cyc) * integralProp({ v: p.v, k }, p.cyc) + integralProp({ v: p.v, k }, t % p.cyc);
+  let sum = k[0].v * Math.min(t, k[0].t);
+  for (let i = 0; i < k.length && t > k[i].t; i++) {
+    const a = k[i]; const b = k[i + 1];
+    if (!b) { sum += a.v * (t - a.t); break; }
+    const span = b.t - a.t; if (!(span > 0)) continue;
+    const u = Math.min(1, (t - a.t) / span); let area = 0;
+    if (a.e === 'linear') area = (u * u) / 2;
+    else if (a.e !== 'hold') {
+      // cells sit at fixed places in the stretch (not relative to t), so the sum never jitters from frame to frame
+      const N = 64;
+      for (let j = 0; j < N && j / N < u; j++) { const lo = j / N; const hi = Math.min(u, (j + 1) / N); area += easeValue(a, (lo + hi) / 2, span) * (hi - lo); }
+    }
+    sum += (a.v * u + (b.v - a.v) * area) * span;
+  }
+  return sum;
+}
+
 const EPS = 1 / 240;
 export const keyIndexAt = (p, t) => (p && p.k ? p.k.findIndex((key) => Math.abs(key.t - t) < EPS) : -1);
 export const hasKeys = (p) => !!(p && p.k && p.k.length);
 
 const copyVal = (v) => (Array.isArray(v) ? v.slice() : v);
 
+// Another easing on a key: it is no longer an edit of the preset it had (key.from, see grapheditor.js)
+export function setEase(key, e) { key.e = e; delete key.from; }
+
 export function setKey(p, t, v, e) {
   if (p.cyc && t > p.cyc + 1e-6) delete p.cyc; // a key past the loop: the property stops repeating
   const i = keyIndexAt(p, t);
-  if (i >= 0) { p.k[i].v = copyVal(v); if (e) p.k[i].e = e; return; }
+  if (i >= 0) { p.k[i].v = copyVal(v); if (e) setEase(p.k[i], e); return; }
   const prev = p.k.filter((key) => key.t < t).pop();
   p.k.push({ t, v: copyVal(v), e: e || (prev ? prev.e : 'linear') });
   p.k.sort((a, b) => a.t - b.t);
@@ -276,6 +318,8 @@ export function slowestRate(c, win = 0) {
   for (let i = 0; i <= n; i++) {
     const t = (c.duration * i) / n;
     const r = win > 0 ? Math.abs((srcTime(c, Math.min(c.duration, t + win / 2)) - srcTime(c, Math.max(0, t - win / 2))) / (Math.min(c.duration, t + win / 2) - Math.max(0, t - win / 2) || 1)) : Math.abs(srcRate(c, t));
+    // a window half over a freeze would average it in and read as slow motion that isn't there
+    if (win > 0 && [t - win / 2, t + win / 2].some((x) => Math.abs(srcRate(c, Math.max(0.01, Math.min(c.duration - 0.01, x)))) < 0.02)) continue;
     if (r > 0.02) lo = Math.min(lo, r);
   }
   return Number.isFinite(lo) ? lo : 1;

@@ -2,6 +2,7 @@
 // editable in the remap lane and the graph editor. The clip keeps its length and shows the same stretch of video;
 // the ramp only moves where in the clip that video plays fast or slow.
 import { prop, setKey, srcRange, remapped } from './keyframes.js';
+import { fitPoints } from './curvepoints.js';
 
 // Relative speed at u (0..1 through the clip). Only the shape matters: it is scaled to fit the clip.
 export const SPEED_RAMPS = [
@@ -14,7 +15,7 @@ export const SPEED_RAMPS = [
 ];
 
 // Writes the ramp onto a video clip. Returns false when the clip has no video under it.
-export function applySpeedRamp(c, id, steps = 16) {
+export function applySpeedRamp(c, id) {
   const R = SPEED_RAMPS.find((x) => x.id === id);
   if (!R || c.kind !== 'video' || !(c.duration > 0)) return false;
   const [a, b] = remapped(c) ? srcRange(c) : [c.in || 0, (c.in || 0) + c.duration * (c.speed || 1)];
@@ -22,10 +23,12 @@ export function applySpeedRamp(c, id, steps = 16) {
   const N = 400; const cum = [0];
   for (let i = 1; i <= N; i++) cum.push(cum[i - 1] + Math.max(0.01, R.r((i - 0.5) / N)) / N);
   const total = cum[N];
+  // one key at each end and the ramp as one curve between them, so it can be reshaped in the graph editor
+  const at = (u) => { const x = Math.min(N - 1e-9, Math.max(0, u * N)); const i = Math.floor(x); return (cum[i] + (cum[i + 1] - cum[i]) * (x - i)) / total; };
+  const soft = (u) => (at(Math.max(0, u - 0.004)) + at(u) + at(Math.min(1, u + 0.004))) / 3; // the steps of the sum above, smoothed
   c.remap = prop(a);
-  for (let j = 0; j <= steps; j++) {
-    const u = j / steps;
-    setKey(c.remap, u * c.duration, a + ((b - a) * cum[Math.round(u * N)]) / total, 'linear');
-  }
+  setKey(c.remap, 0, a, 'linear'); setKey(c.remap, c.duration, b, 'linear');
+  const pts = fitPoints(soft, [0, 1], 0.003); pts[0].y = 0; pts[pts.length - 1].y = 1;
+  Object.assign(c.remap.k[0], { e: 'points', pts });
   return true;
 }

@@ -158,7 +158,9 @@ export function planExportFootage(o) {
   const P = state.project;
   const plan = [];
   const exportScale = o.short / Math.min(P.width, P.height);
+  const own = new Set(); walkTimed((c) => { if (!c.srcOf) own.add(c.id); });
   walkTimed((c, info) => {
+    if (own.has(c.srcOf)) return; // a transition's live copy uses its original's version
     if (c.kind !== 'video' || info.hidden || info.to <= info.from) return;
     const m = media(c.mediaId);
     if (!m) return;

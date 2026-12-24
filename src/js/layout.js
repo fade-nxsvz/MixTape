@@ -64,7 +64,11 @@ function dragResizer(id, axis, onMove) {
   });
 }
 
+// Names under the library's icons (looks that already name them ignore this)
+export const railNames = { get: () => localStorage.getItem('mixtape.railNames') === '1', set: (v) => { localStorage.setItem('mixtape.railNames', v ? '1' : '0'); document.documentElement.toggleAttribute('data-names', v); requestAnimationFrame(applyLayout); } };
+
 export function initLayout() {
+  document.documentElement.toggleAttribute('data-names', railNames.get());
   dragResizer('drawer-resizer', 'x', (d, s) => { layoutState.drawerW = clamp(s.drawerW + d, MIN_DRAWER, 520); });
   dragResizer('insp-resizer', 'x', (d, s) => { layoutState.inspW = clamp(s.inspW - d, MIN_INSP, 600); });
   dragResizer('row-resizer', 'y', (d, s) => { layoutState.tlH = clamp(s.tlH - d, 140, window.innerHeight - 252); });

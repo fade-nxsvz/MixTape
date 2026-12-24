@@ -8,8 +8,8 @@ import { I, mul, inv, apply, applyLin, natSize, boxPoint, parentMatrix, layerSiz
 import { worldMatrix, parentOf, xctxFor } from './layers.js';
 import { renderer, toggle, stepFrames, requestRender, layoutCanvas } from './player.js';
 import { fitFor } from './media.js';
-import { returnOnStop, setReturnOnStop, onEditPrefs } from './editprefs.js';
-import { activeMasks, maskShapeAt } from './masks.js';
+import { returnOnStop, setReturnOnStop, onEditPrefs, anchorAlt, centerSnap } from './editprefs.js';
+import { activeMasks, maskShapeAt, pathEdgeAt } from './masks.js';
 import { activeCamera, cameraAt, layerPoint3D, projectPoint } from './cam3d.js';
 import { keyLabel } from './shortcuts.js';
 import { importPaths } from './media.js';
@@ -50,6 +50,11 @@ export function initPreview() {
   svg = document.getElementById('gizmo');
   // Enter or Escape ends drawing a pen mask
   window.addEventListener('keydown', (e) => { if (state.penMask && (e.key === 'Escape' || e.key === 'Enter') && !e.target.closest('input, textarea, select')) { e.preventDefault(); e.stopPropagation(); finishPen(); } }, true);
+  // double-click a text in the preview to type
+  stage.addEventListener('dblclick', async () => {
+    const c = selectedClip(); if (!c || c.kind !== 'text' || state.penMask) return;
+    (await import('./inspector.js')).openInspTab('text'); const ta = document.getElementById('insp-text'); if (ta) { ta.focus(); ta.select(); }
+  });
   const playBtn = document.getElementById('btn-play');
   playBtn.appendChild(icon('play', 20));
   document.getElementById('btn-prev-frame').appendChild(icon('prev', 18));
@@ -101,7 +106,8 @@ export function initPreview() {
   on('time', updTc);
   on('project', () => { updTc(); showRatio(); updateInfo(); });
   on('load', () => { updTc(); showRatio(); layoutCanvas(); });
-  on('rendered', drawGizmo);
+  let shown = 0;
+  on('rendered', () => { drawGizmo(); if (canvas.width !== shown) { shown = canvas.width; updateInfo(); } });
   on('layout', () => { drawGizmo(); updateInfo(); });
   on('select', drawGizmo);
   on('ctx', drawGizmo);
@@ -223,9 +229,9 @@ function drawGizmo() {
     if (c.kind === 'null') mk('circle', { cx: a[0], cy: a[1], r: r * 0.6, class: 'anchor' });
     if (!c.threeD) { // drag the crosshair: moves the pivot, the layer stays where it is
       const hitA = mk('circle', { cx: a[0], cy: a[1], r: 9, class: 'anchor-hit' });
-      const t = document.createElementNS(ns, 'title'); t.textContent = 'Drag to move the anchor point (what the layer rotates and scales around). The layer stays put. Snaps to the centre, corners and edges.';
+      const t = document.createElementNS(ns, 'title'); t.textContent = anchorAlt() ? 'Drag to move the layer. Alt+drag moves the anchor point (what the layer rotates and scales around).' : 'Drag to move the anchor point (what the layer rotates and scales around). The layer stays put. Snaps to the centre, corners and edges.';
       hitA.appendChild(t);
-      hitA.addEventListener('pointerdown', (e) => anchorDrag(e, c));
+      hitA.addEventListener('pointerdown', (e) => { if (anchorAlt() && !e.altKey) onCanvasDown(e); else anchorDrag(e, c); });
     }
   }
   sp.forEach((p, i) => {
@@ -311,7 +317,12 @@ function drawMasks(c, M, mk) {
     const active = m.id === state.maskEdit || m === pen;
     if (sh.d) mk('path', { d: sh.d, transform: `matrix(${L.join(' ')})`, class: `mask-outline ${active ? 'active' : ''}`, 'vector-effect': 'non-scaling-stroke' });
     if (!active) continue;
-    if (m.type === 'path') { drawPathPoints(c, m, L, sh, mk, lt); continue; }
+    if (m.type === 'path') {
+      const line = mk('path', { d: sh.d, transform: `matrix(${L.join(' ')})`, class: 'pen-line', 'vector-effect': 'non-scaling-stroke' });
+      if (m !== pen) line.addEventListener('dblclick', (e) => { e.preventDefault(); e.stopPropagation(); insertPoint(c, m, L, sh, apply(inv(L), svgPoint(e))); });
+      else line.remove();
+      drawPathPoints(c, m, L, sh, mk, lt); continue;
+    }
     const ctr = apply(L, [sh.w / 2, sh.h / 2]); const cor = apply(L, [sh.w, sh.h]);
     const hc = mk('circle', { cx: ctr[0], cy: ctr[1], r: 6, class: 'mask-handle' });
     const hs = mk('rect', { x: cor[0] - 5, y: cor[1] - 5, width: 10, height: 10, class: 'mask-handle' });
@@ -326,6 +337,7 @@ function editAllKeys(m, fn) { m.pts.v = fn(m.pts.v.slice()); for (const k of m.p
 function svgPoint(e) { const r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 export function finishPen() {
   if (!state.penMask) return;
+  const c = selectedClip(); for (const m of (c && c.masks) || []) if (m.id === state.penMask) delete m.drawing;
   state.penMask = null;
   commit();
 }
@@ -338,8 +350,22 @@ function penClick(e, c, m, L, sh) {
   if (cur.length >= 6) { const f = apply(L, [cur[0] * sh.w, cur[1] * sh.h]); if (Math.hypot(f[0] - p[0], f[1] - p[1]) < 10) { finishPen(); return; } }
   const q = apply(inv(L), p);
   const nx = +(q[0] / sh.w).toFixed(4); const ny = +(q[1] / sh.h).toFixed(4);
+  if (!m.drawing && insertPoint(c, m, L, sh, q)) return; // on the outline of a finished path: a point right there
   editAllKeys(m, (a) => [...a, nx, ny]);
   commit();
+}
+// Puts a point on the outline under q (box px), in every path key at the same place along its edge. False when q is not on it.
+function insertPoint(c, m, L, sh, q) {
+  const cur = ptsNow(m, ltOf(c)); if (cur.length < 6) return false;
+  const e = pathEdgeAt(cur, sh.w, sh.h, q[0], q[1], m.smooth !== false, m.closed !== false);
+  if (!e || e.d * Math.hypot(L[0], L[1]) > 9) return false;
+  const now = [+(q[0] / sh.w).toFixed(4), +(q[1] / sh.h).toFixed(4)]; const same = JSON.stringify(cur);
+  editAllKeys(m, (a) => {
+    const n = a.length / 2; const j = ((e.i + 1) % n) * 2; const k = e.i * 2;
+    const p = JSON.stringify(a) === same ? now : [+(a[k] + (a[j] - a[k]) * e.t).toFixed(4), +(a[k + 1] + (a[j + 1] - a[k + 1]) * e.t).toFixed(4)];
+    a.splice(k + 2, 0, ...p); return a;
+  });
+  commit(); return true;
 }
 function drawPathPoints(c, m, L, sh, mk, lt) {
   const pts = ptsNow(m, lt);
@@ -411,7 +437,7 @@ export function anchorDrag(e, c) {
   const mv = (ev) => {
     moved = true;
     let p = M.from(ev.clientX, ev.clientY);
-    if (!ev.altKey) for (const q of snaps) if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 8 / M.k) { p = q; break; }
+    if (!(anchorAlt() ? ev.shiftKey : ev.altKey)) for (const q of snaps) if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 8 / M.k) { p = q; break; }
     const [ax, ay] = apply(toLayer, p);
     const [dx, dy] = applyLin(toParent, [p[0] - A0[0], p[1] - A0[1]]);
     setValue(T.anchorX, lt, Math.round(ax * 10) / 10); setValue(T.anchorY, lt, Math.round(ay * 10) / 10);
@@ -478,10 +504,11 @@ function startDrag(e, c, mode) {
     if (mode === 'move') {
       let dx = p[0] - start[0]; let dy = p[1] - start[1];
       if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
-      // snap the anchor to the frame center
-      const ax = anchor0[0] + dx; const ay = anchor0[1] + dy;
-      if (Math.abs(ax) < 6 / M.k) dx = -anchor0[0];
-      if (Math.abs(ay) < 6 / M.k) dy = -anchor0[1];
+      if (centerSnap() && !ev.altKey) { // snap the anchor to the frame center
+        const ax = anchor0[0] + dx; const ay = anchor0[1] + dy;
+        if (Math.abs(ax) < 6 / M.k) dx = -anchor0[0];
+        if (Math.abs(ay) < 6 / M.k) dy = -anchor0[1];
+      }
       const [lx, ly] = applyLin(toParent, [dx, dy]);
       setValue(T.x, lt, Math.round((x0 + lx) * 10) / 10); setValue(T.y, lt, Math.round((y0 + ly) * 10) / 10);
     } else if (mode === 'scale') {

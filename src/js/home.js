@@ -1,6 +1,6 @@
 // Home screen: a "new tape" column (drop a clip, blank aspect presets, tools) and the shelf of saved projects.
 // Typing anywhere filters the shelf, Up/Down pick a tape, Enter opens it, Ctrl+N starts a blank project.
-import { newProject, loadProjectData, state, saveProject, ASPECTS, on } from './state.js';
+import { newProject, loadProjectData, state, commit, saveProject, ASPECTS, on } from './state.js';
 import { el, icon, fmtShort, toast } from './util.js';
 import { bgPicker, defaultBg, setDefaultBg, isTransparentBg } from './bgpick.js';
 import { cycleTheme, themePref, themeLabel } from './theme.js';
@@ -85,8 +85,22 @@ export function initHome(openEditor) {
       (await import('./scene3d-editor.js')).openSceneEditor(id);
     }));
 
+  firstAsk();
   initDrop();
   initKeys();
+}
+
+// The very first start asks one question and sets the layout and slider direction to match. Never shown to someone who
+// already has projects or has changed either setting.
+async function firstAsk() {
+  if (localStorage.getItem('mixtape.firstAsk') || ['mixtape.look', 'mixtape.ui.look', 'mixtape.sliderDir', 'mixtape.railNames'].some((k) => localStorage.getItem(k) !== null)) return;
+  if ((await window.api.listProjects()).length) return;
+  const { setLookPref } = await import('./theme.js'); const { railNames } = await import('./layout.js'); const { sliderPrefs } = await import('./slider.js'); const { setAnchorAlt } = await import('./editprefs.js');
+  const pick = (look, dir) => () => { if (look) setLookPref(look); sliderPrefs.dir = dir; setAnchorAlt(dir === 'push'); railNames.set(true); localStorage.setItem('mixtape.firstAsk', '1'); card.remove(); };
+  const card = el('div', { class: 'first-ask' }, el('b', {}, 'Which editor do you know?'), el('div', { class: 'chips' },
+    ...[['Alight Motion', null, 'dial'], ['CapCut', 'capcut', 'push'], ['After Effects', 'aftereffects', 'push'], ['None yet', null, 'push']].map(([n, l, d]) => el('button', { class: 'chip', onclick: pick(l, d) }, n))),
+  el('div', { class: 'muted small' }, 'Sets the layout, how sliders move and what dragging the middle of a layer does. You can change them in Settings.'));
+  document.getElementById('tape-drop').before(card);
 }
 
 // ---------- drop a clip ----------
@@ -106,8 +120,8 @@ function initDrop() {
     if (fontFiles.length) addFontFiles(fontFiles);
     const pk = all.find(isPackPath);
     if (pk) { importPack(pk, { openProject: openPath }); return; }
-    const p = all.find((x) => !isFontPath(x));
-    if (p) createFromClip(p);
+    const files = all.filter((x) => !isFontPath(x));
+    if (files.length) createFromClip(files);
   });
   const pick = async () => { const p = await window.api.pickVideo(); if (p) createFromClip(p); };
   zone.onclick = pick;
@@ -120,9 +134,11 @@ function aspectOf(w, h) {
   return Object.keys(ASPECTS).find((k) => { const [a, b] = ASPECTS[k]; return Math.abs(w * b - h * a) <= Math.max(w * b, h * a) * 0.01; }) || 'custom';
 }
 
-// New project at the clip's display size (rotation applied) and frame rate, with the clip placed at 0.
-export async function createFromClip(path, { filePath } = {}) {
-  const info = await window.api.probe(path).catch(() => null);
+// New project at the clip's display size (rotation applied) and frame rate, with the clip placed at 0. Several files:
+// the first video or picture decides, pictures and videos follow each other and sounds start at 0.
+export async function createFromClip(files, { filePath } = {}) {
+  const paths = [].concat(files); let path; let info;
+  for (path of paths) { info = await window.api.probe(path).catch(() => null); if (info && info.width && info.height) break; }
   if (!info || !info.width || !info.height) { toast('Drop a video or a picture to start a tape from it.', 'warn'); return null; }
   let w = info.width; let h = info.height;
   if (Math.abs(Number(info.rotation) || 0) % 180 === 90) [w, h] = [h, w];
@@ -135,8 +151,12 @@ export async function createFromClip(path, { filePath } = {}) {
   p.name = file.split(/[\\/]/).pop().replace(/\.mixtape$/, '');
   loadProjectData(p, file);
   const { importPaths, addMediaClip } = await import('./media.js');
-  const [m] = await importPaths([path]);
-  if (m && m.type !== 'audio') addMediaClip(m, 0);
+  let at = 0;
+  for (const m of await importPaths(paths)) {
+    if (m.type === 'audio') { if (paths.length > 1) addMediaClip(m, 0, undefined, false); continue; }
+    const c = addMediaClip(m, at, undefined, false); at = c.start + c.duration;
+  }
+  commit();
   await saveProject();
   onOpen();
   return state.project;
@@ -258,6 +278,7 @@ export async function showHome() {
       el('span', { class: 'tape-meta mono' },
         el('span', { title: 'Duration' }, fmtShort(p.duration || 0)),
         el('span', { title: 'Aspect ratio' }, shapeOf(p.width, p.height)),
+        p.fps ? el('span', { title: 'Frame rate' }, `${+Number(p.fps).toFixed(2)} fps`) : null,
         el('span', { title: 'Last edited' }, ago(p.mtime))),
       el('span', { class: 'tape-acts' },
         btn('play', 'Open', () => openPath(p.path)),

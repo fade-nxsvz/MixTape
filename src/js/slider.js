@@ -13,7 +13,7 @@ export const sliderPrefs = {
   set sens(v) { localStorage.setItem('mixtape.sliderSens', String(v)); },
   // 'dial': dragging left raises the value (Alight Motion). 'push': dragging right raises it, like the value boxes.
   get dir() { return localStorage.getItem('mixtape.sliderDir') === 'push' ? 'push' : 'dial'; },
-  set dir(v) { localStorage.setItem('mixtape.sliderDir', v === 'push' ? 'push' : 'dial'); },
+  set dir(v) { localStorage.setItem('mixtape.sliderDir', v === 'push' ? 'push' : 'dial'); rulers.forEach((r) => r.redraw()); },
 };
 export const PX_PER_UNIT = 8;
 
@@ -28,12 +28,21 @@ function snapTo(v, step, min, max) {
   const st = Number(step) || 0.01;
   return clamp(+(Math.round(v / st) * st).toFixed(decimals(st)), min, max);
 }
+const signOf = (dir) => (dir === 'push' ? 1 : -1);
 // Value after dragging the ruler dxPx pixels (dragging left raises it, like turning a dial; in 'push' mode the other way).
 export function rulerValue(v0, dxPx, { unit, pxPerUnit = PX_PER_UNIT, k = 1, min, max, step, dir = sliderPrefs.dir }) {
-  const sign = dir === 'push' ? 1 : -1;
-  return snapTo(v0 + sign * (dxPx / pxPerUnit) * unit * k, step, min, max);
+  return snapTo(v0 + signOf(dir) * (dxPx / pxPerUnit) * unit * k, step, min, max);
 }
 const modK = (e) => (e.shiftKey ? 0.1 : e.altKey ? 4 : 1) * sliderPrefs.sens;
+
+// The small buttons beside a ruler: 0 (only where 0 is in range and is not already the default) and reset.
+function quickBtns(min, max, def, zero, reset) {
+  const btn = (title, fn, face) => el('button', { class: 'sl-btn', title, 'aria-label': title, onclick: fn }, face);
+  return [
+    ...(def !== 0 && min <= 0 && max >= 0 ? [btn('Set to 0', zero, '0')] : []),
+    ...(def !== undefined ? [btn('Reset to default', reset, icon('undo', 11))] : []),
+  ];
+}
 
 // ---------- the ruler ----------
 const rulers = new Set();
@@ -57,12 +66,13 @@ export function slider({ min, max, step = 0.01, value = 0, def, onInput, onChang
     const g = cv.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
+    const flip = -signOf(sliderPrefs.dir); // the ticks move with the pointer
     const cx = w / 2; const span = (cx / PX_PER_UNIT) * unit;
     const first = Math.ceil(Math.max(min, v - span) / unit); const last = Math.floor(Math.min(max, v + span) / unit);
     const minor = tok('--ruler-tick'); const maj = tok('--ruler-tick-major');
     for (let i = first; i <= last; i++) {
       const t = i * unit;
-      const x = Math.round(cx + ((t - v) / unit) * PX_PER_UNIT) + 0.5;
+      const x = Math.round(cx + flip * ((t - v) / unit) * PX_PER_UNIT) + 0.5;
       const isMajor = Math.abs(t / major - Math.round(t / major)) < 1e-6;
       const isMid = !isMajor && Math.abs(t / (major / 2) - Math.round(t / (major / 2))) < 1e-6;
       const f = Math.abs(x - cx) / cx;
@@ -75,7 +85,7 @@ export function slider({ min, max, step = 0.01, value = 0, def, onInput, onChang
     g.globalAlpha = 1;
     // the ends of the range
     for (const end of [min, max]) {
-      const x = cx + ((end - v) / unit) * PX_PER_UNIT;
+      const x = cx + flip * ((end - v) / unit) * PX_PER_UNIT;
       if (x > 0 && x < w) { g.fillStyle = tokA('--accent', 0.35); g.fillRect(Math.round(x) - 1, 2, 2, h - 4); }
     }
   };
@@ -83,6 +93,7 @@ export function slider({ min, max, step = 0.01, value = 0, def, onInput, onChang
   node.setValue = (x) => { v = Number(x) || 0; draw(); };
   node.getValue = () => v;
   const emit = (nv, done) => { if (nv !== v) { v = nv; draw(); onInput && onInput(v); } if (done) onChange && onChange(v); };
+  node.quick = quickBtns(min, max, def, () => emit(0, true), () => emit(clamp(Number(def), min, max), true));
   node.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -93,7 +104,7 @@ export function slider({ min, max, step = 0.01, value = 0, def, onInput, onChang
     const mv = (ev) => {
       if (!moved && Math.abs(ev.clientX - x0) < 3) return;
       moved = true;
-      acc = clamp(acc - ((ev.clientX - lastX) / PX_PER_UNIT) * unit * modK(ev), min, max);
+      acc = clamp(acc + signOf(sliderPrefs.dir) * ((ev.clientX - lastX) / PX_PER_UNIT) * unit * modK(ev), min, max);
       lastX = ev.clientX;
       emit(snapTo(acc, step, min, max), false);
     };
@@ -163,11 +174,11 @@ export function valueBox({ value = 0, step = 0.01, min = -Infinity, max = Infini
 // ---------- paired values (X/Y, W/H) with a chain link ----------
 // specs: [{ value, min, max, step }, { ... }]. One ruler drives the box last touched, or both when linked
 // (linked keeps their ratio). onInput([a, b]) on every change, onChange() when an edit ends.
-export function pairRow(label, specs, { linked = false, onLink, onInput, onChange, kf } = {}) {
+export function pairRow(label, specs, { linked = false, onLink, onInput, onChange, kf, active = 0, onActive } = {}) {
   const vals = specs.map((s) => Number(s.value) || 0);
-  let active = 0; let link = !!linked;
+  let link = !!linked;
   const boxes = specs.map((s, i) => valueBox({ ...s, onInput: (v) => setPair(i, v, true), onChange: () => onChange && onChange() }));
-  boxes.forEach((b, i) => b.addEventListener('pointerdown', () => { active = i; mark(); }, true));
+  boxes.forEach((b, i) => b.addEventListener('pointerdown', () => { active = i; onActive && onActive(i); mark(); }, true));
   const chain = el('button', { class: `chain ${link ? 'on' : ''}`, title: 'Link: change both together, keeping their ratio' }, icon(link ? 'link' : 'unlink', 13));
   chain.onclick = () => { link = !link; chain.classList.toggle('on', link); chain.innerHTML = ''; chain.append(icon(link ? 'link' : 'unlink', 13)); onLink && onLink(link); };
   const s0 = specs[0];
@@ -182,11 +193,17 @@ export function pairRow(label, specs, { linked = false, onLink, onInput, onChang
     if (i === active && !ruler.dragging) ruler.setValue(vals[i]);
     onInput && onInput(vals.slice());
   }
+  // the buttons act on what the ruler drives: the highlighted box, or both when linked
+  const jump = (to) => {
+    for (const i of link ? [0, 1] : [active]) vals[i] = to(specs[i]);
+    show(-1); ruler.setValue(vals[active]);
+    onInput && onInput(vals.slice()); onChange && onChange();
+  };
   const row = el('div', { class: 'prop pair' },
     el('span', { class: 'plabel', title: label }, label),
     el('div', { class: 'pair-boxes' }, boxes[0], chain, boxes[1]),
     kf || el('span'),
-    el('div', { class: 'pair-ruler' }, ruler));
+    el('div', { class: 'pair-ruler' }, ruler, ...quickBtns(s0.min, s0.max, s0.def, () => jump(() => 0), () => jump((s) => s.def))));
   row.setPair = (i, v) => setPair(i, v);
   row.setValues = (ab) => { vals[0] = Number(ab[0]) || 0; vals[1] = Number(ab[1]) || 0; show(-1); if (!ruler.dragging) ruler.setValue(vals[active]); };
   row.isBusy = () => ruler.dragging || boxes.some((b) => document.activeElement === b || b.classList.contains('scrub'));
