@@ -1,7 +1,7 @@
 // Export: dialog (720p..4K, 24..120 fps, MP4 / MOV / MKV) and the frame-accurate render → ffmpeg pipeline.
 import { state, media, projectDuration, walkTimed, walkClips, selection, findClip, saveProject, markedSpan } from './state.js';
 import { lutsReady } from './luts.js';
-import { el, icon, clamp, fmtTimecode, toast } from './util.js';
+import { el, icon, clamp, fmtTimecode, toast, askYesNo } from './util.js';
 import { renderer, pause, requestRender } from './player.js';
 import * as SRC from './sources.js';
 import { S3D, loadS3D } from './scene3dhook.js';
@@ -48,13 +48,26 @@ function audioSegments(from = 0, to = Infinity) {
       const cut = info.from - info.start; // part hidden by a group's start
       const a = cut; const b = info.to - info.start; // the exported part, in clip time
       segs.push({ path: m.path, start: info.from - from, in: c.in + cut * c.speed, dur: info.to - info.from, speed: c.speed, volume: volumeAt(c, a), volAuto: exportVolume(c, a, b),
-        fadeIn: cut > 0 ? 0 : c.fadeIn || 0, fadeOut: info.to < info.start + c.duration ? 0 : c.fadeOut || 0, fx: exportFx(c, a, b) });
+        cut, clipDur: c.duration, fadeIn: cut < (c.fadeIn || 0) ? c.fadeIn : 0, fadeOut: b > c.duration - (c.fadeOut || 0) + 1e-6 ? c.fadeOut : 0, fx: exportFx(c, a, b) });
     }
   });
   return segs;
 }
 
 export const audioSegmentsForTest = audioSegments;
+
+// Names of the files that can't be found and would be seen or heard between two times.
+export function missingIn(from = 0, to = Infinity) {
+  const names = new Set();
+  walkTimed((c, info) => {
+    const m = media(c.mediaId);
+    if (!m || !m.missing || info.hidden || Math.min(info.to, to) <= Math.max(info.from, from)) return;
+    if (c.kind === 'audio' && (info.muted || c.muted)) return;
+    names.add(m.name || 'Unnamed file');
+  });
+  return [...names];
+}
+const samePath = (a, b) => String(a || '').replace(/\//g, '\\').toLowerCase() === String(b || '').replace(/\//g, '\\').toLowerCase();
 
 async function prepareFrame(t) {
   const waits = [];
@@ -87,6 +100,7 @@ export async function exportVideo(opts, onProgress = () => {}, onPreview = null)
   if (dur <= 0) return { ok: false, error: 'The timeline is empty.' };
   const frames = Math.max(1, Math.round(dur * fps));
   const noLut = await lutsReady(walkClips); if (noLut.length) return { ok: false, error: `${noLut.join('\n')}\nChoose the file again on the layer's Effects tab, or turn the effect off.` };
+  if (P.media.some((m) => m.path && samePath(m.path, opts.output))) return { ok: false, error: 'This project uses that file. Choose another name for the export.' };
   cancelFlag = false;
   pause();
   state.exporting = true;
@@ -154,6 +168,7 @@ export async function openExportDialog() {
   };
   const name = el('input', { type: 'text', value: P.name });
   const pathIn = el('input', { type: 'text', value: '' });
+  let agreed = ''; // the path picked in the save window, which has asked about replacing it already
   const ext = () => o.format;
   const setDefaultPath = async () => { pathIn.value = await window.api.defaultExportPath(name.value || 'MixTape export', ext()); };
   await setDefaultPath();
@@ -259,7 +274,7 @@ export async function openExportDialog() {
   more.onclick = () => { prefs.more = !prefs.more; savePrefs(); drawMore(); };
   body.append(el('div', { class: 'form-grid' },
     el('label', {}, 'Name'), name,
-    el('label', {}, 'Export to'), el('div', { class: 'path' }, pathIn, el('button', { class: 'btn', onclick: async () => { const p = await window.api.pickExportPath(name.value || 'export', ext()); if (p) pathIn.value = p; } }, 'Browse…')),
+    el('label', {}, 'Export to'), el('div', { class: 'path' }, pathIn, el('button', { class: 'btn', onclick: async () => { const p = await window.api.pickExportPath(name.value || 'export', ext()); if (p) { pathIn.value = p; agreed = p; } } }, 'Browse…')),
     el('label', {}, 'Resolution'), resRow,
     el('label', {}, 'Frame rate'), fpsRow,
     el('label', {}, 'Export'), rangeRow,
@@ -283,7 +298,7 @@ export async function openExportDialog() {
   const back = el('div', { class: 'modal-back' }, modal);
   document.getElementById('modal-root').appendChild(back);
   const close = () => { if (!state.exporting) { back.remove(); window.removeEventListener('keydown', onEsc, true); } };
-  const onEsc = (e) => { if (!back.isConnected) window.removeEventListener('keydown', onEsc, true); else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+  const onEsc = (e) => { if (!back.isConnected) window.removeEventListener('keydown', onEsc, true); else if (e.key === 'Escape' && back === back.parentNode.lastElementChild) { e.preventDefault(); e.stopPropagation(); close(); } }; // a question on top closes first
   window.addEventListener('keydown', onEsc, true);
   cancelBtn.onclick = close;
 
@@ -294,6 +309,12 @@ export async function openExportDialog() {
     savePrefs();
     const output = pathIn.value.trim();
     if (!output) { toast('Choose where to save the file', 'warn'); return; }
+    await (await import('./packs.js')).checkMissing(); // a file may have gone since the project was opened
+    const gone = missingIn(...(part() || []));
+    if (gone.length && !(await askYesNo('Missing media', [el('p', {}, `MixTape can't find ${gone.length === 1 ? 'a file' : `${gone.length} files`} this video uses. Pictures and videos show as a "Missing media" card, and sounds are silent:`),
+      el('p', {}, gone.slice(0, 8).join(', ') + (gone.length > 8 ? ` and ${gone.length - 8} more` : '')), el('p', { class: 'muted' }, 'To fix it, cancel, find the file in Media and click Locate.')], 'Export anyway'))) return;
+    if (output !== agreed && (await window.api.findMedia([{ path: output, name: '' }], []))[0]
+      && !(await askYesNo('Replace this video?', [el('p', {}, `${output} already exists. It is replaced when the export is finished.`)], 'Replace'))) return;
     // progress view
     body.innerHTML = '';
     const prevCv = el('canvas', { class: 'export-preview' });

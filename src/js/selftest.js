@@ -1599,6 +1599,107 @@ async function graphTests({ log }) {
   }
 }
 
+// The fixes of 0.11.1: exported sound, safe files, honest saving, locks, filters and packs
+async function hotfixTests({ log, join }) {
+  const S = await import('./state.js'); const X = await import('./exporter.js'); const TL = await import('./timeline.js'); const stash = S.stashProject();
+  const step = async (name, fn) => { try { const [ok, info] = await fn(); log(name, ok, info || {}); } catch (e) { log(name, false, { error: String(e.stack || e).slice(0, 500) }); } };
+  const until = async (fn, ms = 15000) => { const t0 = Date.now(); while (!(await fn()) && Date.now() - t0 < ms) await sleep(50); return !!(await fn()); };
+  const fresh = (name) => loadProjectData(newProject({ name, aspect: '16:9', fps: 30, bg: '#000000' }), join(`${name}.mixtape`));
+  const exp = (name, o = {}) => exportVideo({ output: join(name), short: 360, fps: 30, format: 'mp4', codec: 'h264', encoder: 'libx264', mbps: 2, audio: true, ...o }, o.onProgress);
+  const bytes = async (name) => new Uint8Array(await (await fetch(mediaUrlOf(join(name)), { cache: 'no-store' })).arrayBuffer());
+  const db = (x, a, b) => { let s = 0; for (let i = Math.round(a * 8000); i < b * 8000; i++) s += (x[i] || 0) ** 2; return 10 * Math.log10(s / ((b - a) * 8000) + 1e-10); };
+  const button = (text, root = '#modal-root') => [...document.querySelectorAll(`${root} button`)].find((b) => b.textContent.trim() === text);
+  try {
+    // a 6 s tone, 440 Hz, and a picture
+    const sr = 48000; const n = sr * 6; const wav = new DataView(new ArrayBuffer(44 + n * 2)); const str = (at, s) => [...s].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)));
+    str(0, 'RIFF'); wav.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true); wav.setUint32(24, sr, true); wav.setUint32(28, sr * 2, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true); str(36, 'data'); wav.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) wav.setInt16(44 + i * 2, Math.sin((i * 2 * Math.PI * 440) / sr) * 9000, true);
+    await window.api.selftestSave('hf-tone.wav', new Uint8Array(wav.buffer));
+    const cv = document.createElement('canvas'); cv.width = 320; cv.height = 180; cv.getContext('2d').fillStyle = '#4080c0'; cv.getContext('2d').fillRect(0, 0, 320, 180);
+    await window.api.selftestSave('hf-pic.png', new Uint8Array(await (await fetch(cv.toDataURL())).arrayBuffer()));
+    fresh('hotfix'); const [tone, pic] = await importPaths([join('hf-tone.wav'), join('hf-pic.png')]); await SRC.imageReady(pic);
+    const p = addMediaClip(pic, 0); p.duration = 5; const late = addMediaClip(tone, 1.5); late.in = 1; late.duration = 2; commit();
+    await step('a trimmed sound that starts late is heard in the export, at the right time', async () => {
+      const got = {}; let ok = true;
+      const cases = { plain: {}, reverb: { fx: { ...AFX_DEFAULTS, reverb: 0.3 } }, fast: { speed: 1.5 }, webm: { o: { format: 'webm', codec: 'vp9', encoder: 'libvpx-vp9' }, ext: 'webm' }, mov: { ext: 'mov', o: { format: 'mov' } } };
+      for (const [k, v] of Object.entries(cases)) {
+        late.audioFx = v.fx; late.speed = v.speed || 1; commit(); const r = await exp(`hf-${k}.${v.ext || 'mp4'}`, v.o);
+        if (!r.ok) { got[k] = r.error; ok = false; continue; }
+        const x = await decodeMono(mediaUrlOf(r.output), 8000); got[k] = [db(x, 0.1, 1.4), db(x, 1.65, 3.3), db(x, 4.6, 4.95)].map((d) => Math.round(d)); ok = ok && got[k][0] < -60 && got[k][1] > -25 && got[k][2] < -35;
+      }
+      late.audioFx = undefined; late.speed = 1; commit(); return [ok, got];
+    });
+    await step('it does not silence a song that plays from the start', async () => {
+      const got = {}; const song = addMediaClip(tone, 0); song.volume = 0.5; song.duration = 5; commit(); const tr = () => state.project.tracks;
+      for (const k of ['below', 'above']) { const r = await exp(`hf-song-${k}.mp4`); const x = r.ok ? await decodeMono(mediaUrlOf(r.output), 8000) : []; got[k] = [db(x, 0.2, 1.3), db(x, 4, 4.8)].map((d) => Math.round(d)); state.project.tracks = [...tr()].reverse(); }
+      got.order = tr().map((t) => t.type).join(); removeClip(song.id); commit(); return [['below', 'above'].every((k) => got[k].every((d) => d > -30)), got];
+    });
+    await step('exporting a part keeps the fades', async () => {
+      late.start = 0; late.in = 0; late.duration = 5; late.fadeIn = 2; late.fadeOut = 2; commit();
+      const full = await exp('hf-full.mp4'); const part = await exp('hf-part.mp4', { from: 0.5, to: 4.5 }); const a = await decodeMono(mediaUrlOf(full.output), 8000); const b = await decodeMono(mediaUrlOf(part.output), 8000);
+      const got = [0.6, 1.5, 2.5, 3.6, 4.3].map((t) => [db(a, t, t + 0.1), db(b, t - 0.5, t - 0.4)].map((d) => +d.toFixed(2))); late.fadeIn = 0; late.fadeOut = 0; commit();
+      return [got.every(([x, y]) => Math.abs(x - y) < 0.3) && got[0][0] < got[2][0] - 6, { got }];
+    });
+    await step('a cancelled or failed export leaves the older video alone, a finished one replaces it', async () => {
+      const old = new Uint8Array(5000).map((_, i) => i % 251); const same = async () => { const b = await bytes('hf-keep.mp4'); return b.length === old.length && b.every((v, i) => v === old[i]); }; const got = {};
+      await window.api.selftestSave('hf-keep.mp4', old);
+      const c = await exp('hf-keep.mp4', { onProgress: (q) => { if (q.frame === 20) X.cancelExport(); } }); got.cancel = [!!c.cancelled, await same()];
+      const f = await exp('hf-keep.mp4', { encoder: 'no_such_encoder' }); got.fail = [!f.ok, await same()];
+      const g = await exp('hf-keep.mp4', { maxDuration: 1 }); const i = g.ok ? await window.api.probe(join('hf-keep.mp4')) : {}; got.done = [g.ok, g.output === join('hf-keep.mp4'), i.width];
+      const s = await exp('hf-pic.png'); got.source = [!s.ok, s.error];
+      return [got.cancel.every(Boolean) && got.fail.every(Boolean) && g.ok && i.width === 640 && got.done[1] && !s.ok && /uses that file/.test(s.error), got];
+    });
+    await step('the export window asks before it replaces a file or exports missing media', async () => {
+      const got = {}; const inUse = pic.path; const keep = (await bytes('hf-keep.mp4')).length;
+      const go = async () => { await X.openExportDialog(); const [, at] = document.querySelectorAll('#modal-root input[type=text]'); at.value = join('hf-keep.mp4'); button('Export video').click(); };
+      const heads = () => [...document.querySelectorAll('#modal-root .modal-head')].map((h) => h.textContent.trim()); const esc = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await go(); await until(() => heads().length === 2, 5000); got.replace = heads(); esc(); await sleep(100); got.after = heads(); esc(); await sleep(100); got.closed = heads().length;
+      pic.path = join('hf-gone.png'); pic.name = 'hf-gone.png'; await go(); await until(() => heads().length === 2, 5000); got.missing = heads(); got.text = document.querySelector('#modal-root').lastElementChild.textContent.includes('hf-gone.png'); got.part = [X.missingIn(0, 1).length, X.missingIn(5.5, 6).length];
+      esc(); await sleep(50); esc(); await sleep(50); pic.path = inUse; pic.name = 'hf-pic.png'; delete pic.missing; commit();
+      return [got.replace[1] === 'Replace this video?' && got.after.join() === 'Export' && got.closed === 0 && got.missing[1] === 'Missing media' && got.text && got.part.join() === '1,0' && (await bytes('hf-keep.mp4')).length === keep, got];
+    });
+    await step('a hundred saves at once leave the last one, whole', async () => {
+      const f = join('hf-many.mixtape'); const big = 'x'.repeat(400000); const r = await Promise.allSettled(Array.from({ length: 100 }, (_, i) => window.api.writeProject(f, JSON.stringify({ i, pad: i % 2 ? '' : big })))); const last = JSON.parse(await window.api.readProject(f));
+      return [r.every((q) => q.status === 'fulfilled') && last.i === 99, { failed: r.filter((q) => q.status !== 'fulfilled').length, last: last.i }];
+    });
+    const press = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true })); const badge = () => document.getElementById('save-state').textContent;
+    await step('a save that fails says so, and the next good one clears it', async () => {
+      const good = state.filePath; const got = {}; state.filePath = `${join('hf-pic.png')}\\no.mixtape`; commit(); p.name = 'renamed'; commit(); got.auto = await until(() => badge() === 'Not saved', 5000); got.toast = document.getElementById('toast').textContent;
+      state.filePath = good; press(); got.back = await until(() => /^Saved /.test(badge()), 5000); return [got.auto && /couldn't save/.test(got.toast) && got.back, got];
+    });
+    await step('Ctrl+S in a new transition saves it and keeps the editor open', async () => {
+      const UI = await import('./transui.js'); const T = await import('./transitions.js'); const mine = async () => (await T.listTransitions()).filter((q) => q.name === 'Hotfix draft'); const film = JSON.stringify(state.project.tracks);
+      let one = null; let two = []; let open = false; const turned = (q) => !!q && /"v":33/.test(JSON.stringify(q.pack.rows));
+      try {
+        await UI.newTransition('intro'); await sleep(100); document.querySelector('#modal-root input').value = 'Hotfix draft'; button('Create').click(); await until(() => state.draft && document.getElementById('trans-bar')); await sleep(300);
+        press(); press(); await until(async () => (await mine()).length > 0); await sleep(1500); two = await mine(); one = two[0]; if (two.length === 1) { allClips()[0].transform.rotation.v = 33; commit(); press(); await until(async () => turned((await mine())[0])); two = await mine(); } open = !!state.draft;
+      } finally { if (state.draft) button('Cancel', '#trans-bar').click(); await sleep(200); for (const q of await mine()) await deletePreset(q.id); }
+      return [two.length === 1 && two[0].id === one.id && turned(two[0]) && open && !state.draft && JSON.stringify(state.project.tracks) === film, { n: two.length, open }];
+    });
+    await step('a locked selection is left alone, and so are the layers under it', async () => {
+      const low = addMediaClip(pic, 0); low.duration = 5; commit(); const top = findClip(p.id); top.track.locked = true; select(p.id); seek(1); const was = JSON.stringify(state.project.tracks); const got = {};
+      const same = () => JSON.stringify(state.project.tracks) === was; const run = { q: () => splitDelete('left'), w: () => splitDelete('right'), s: () => TL.splitSelected(), d: () => TL.duplicateSelected(), del: () => TL.deleteSelected() };
+      for (const [k, fn] of Object.entries(run)) { document.getElementById('toast').textContent = ''; fn(); got[k] = same() && /locked/.test(document.getElementById('toast').textContent); }
+      openClipMenu(50, 50, p); [...document.querySelectorAll('.ctx-menu .cm-item')].find((q) => /^Delete/.test(q.textContent)).click(); await sleep(100); got.menu = same();
+      top.track.locked = false; select(p.id); TL.duplicateSelected(); got.free = !same(); removeClip(state.sel); removeClip(low.id); commit(); return [Object.values(got).every(Boolean), got];
+    });
+    await step('the filter slider changes the strength of the filter that is there, and only that', async () => {
+      const tile = (q) => [...document.querySelectorAll('#lib-content .tile')].find((x) => x.textContent === q).click(); const slide = (v) => { const r = document.querySelector('#lib-content input[type=range]'); r.value = v; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); };
+      select(p.id); showTab('filters'); await sleep(100); const fx = () => p.effects.find((e) => e.filter); const got = {};
+      tile('Warm'); slide(27); got.warm = [fx().filter, fx().params.intensity.v]; fx().params.contrast.v = 73; tile('Noir'); slide(34); got.noir = [fx().filter, fx().params.intensity.v]; fx().params.contrast.v = 73; slide(67); got.own = [fx().params.contrast.v, fx().params.intensity.v];
+      select(null); select(p.id); await sleep(50); got.shown = document.querySelector('#lib-content input[type=range]').value; p.effects = []; commit();
+      return [got.warm.join() === 'Warm,27' && got.noir.join() === 'Noir,34' && got.own.join() === '73,67' && got.shown === '67', got];
+    });
+    await step('a pack holds no folder of this PC, and finds its LUT again next to it', async () => {
+      const K = await import('./packs.js'); const cube = ['LUT_3D_SIZE 2', '0 0 0', '1 0 0', '0 1 0', '1 1 0', '0 0 1', '1 0 1', '0 1 1', '1 1 1'].join('\n'); await window.api.selftestSave('hf-look.cube', new TextEncoder().encode(cube));
+      const fx = newEffect('lut_file'); fx.params.file.v = join('hf-look.cube'); p.effects = [fx]; commit(); const f = join('hf-pack.mtpack'); await K.exportProjectPack(f); const raw = await window.api.packRead(f); const folder = join('').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+      const look = { id: 'look_hf', type: 'look', version: 1, name: 'HF', kind: 'cc', created: 1, effects: [JSON.parse(JSON.stringify(fx))] }; const f2 = join('hf-look.mtpack'); await K.exportPresetsPack([look], 'HF', f2); const raw2 = await window.api.packRead(f2);
+      await K.importPack(f2); const back = (await listPresets(true)).find((q) => q.id === 'look_hf'); const again = await K.importPack(f2); await deletePreset('look_hf'); const clean = (r) => !r.includes(folder) && !/[A-Za-z]:(\\\\|\/)/.test(r) && r.includes('hf-look.cube'); const kept = fx.params.file.v === join('hf-look.cube'); p.effects = []; commit();
+      const found = back && back.effects[0].params.file.v; return [clean(raw) && clean(raw2) && kept && /[\\/]hf-look\.cube$/.test(found || '') && again.dup === 1, { clean: [clean(raw), clean(raw2)], kept, found, again }];
+    });
+  } finally { S.restoreStash(stash); }
+}
+
 // The fixes and additions after the second product review
 async function reviewTests({ log, join }) {
   const { newEffect, addTextClip, addAdjustment } = await import('./ops.js'); const { evalProp: ev, setKey, prop, slowestRate } = await import('./keyframes.js');
@@ -2744,6 +2845,10 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
       await reviewTests({ log, join });
       throw new Error('only=review: stopping after the review checks');
     }
+    if (opts.only === 'hotfix') {
+      await hotfixTests({ log, join });
+      throw new Error('only=hotfix: stopping after the 0.11.1 checks');
+    }
     if (opts.only === 'graph') {
       await graphTests({ log });
       throw new Error('only=graph: stopping after the graph editor checks');
@@ -2960,6 +3065,7 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
     await mediaPanelTests({ log, join });
     await lookTests({ log, join });
     await graphTests({ log });
+    await hotfixTests({ log, join });
     await reviewTests({ log, join });
     await transitionTests({ log, join });
     await v9Tests({ log, join, saveCanvas });

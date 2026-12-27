@@ -351,7 +351,7 @@ export function setStepPatcher(fn) { stepPatcher = fn; }
 
 // 1.2 s after the last change, and at least every 5 s while changes keep coming.
 let saveBy = null;
-const saveNow = () => { clearTimeout(saveBy); saveBy = null; saveProject().catch((e) => console.error('autosave failed', e)); };
+const saveNow = () => { clearTimeout(saveBy); saveBy = null; saveProject().catch((e) => { console.error('autosave failed', e); emit('savefailed', e); }); };
 const saveSoon = debounce(saveNow, 1200);
 function autosave() { saveSoon(); if (!saveBy) saveBy = setTimeout(saveNow, 5000); }
 

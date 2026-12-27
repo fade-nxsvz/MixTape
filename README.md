@@ -120,6 +120,16 @@ MixTape is free software: you can redistribute it and/or modify it under the ter
   - **More options…** shows Codec, Encoder, Bitrate, Smooth motion and Enhance. It stays open or closed as you left it.
   - The frame rate, Smooth motion and Enhance are remembered per project; size, format and quality carry over to every project.
 
+## New in 0.11.1
+
+- **Sound in exports**: a trimmed sound that starts later in the video no longer goes silent, fades are kept when you export only a part, and an export with sound no longer hangs at random.
+- **Exports are safer**: MixTape writes the video beside the old one and swaps it in when it is finished, so a cancelled or failed export leaves the old video alone. It asks before it replaces a file or exports with missing media, and won't export over a file the project uses.
+- **Saving**: when a save fails, the top bar says "Not saved" and offers Try again. Ctrl+S in the transition, CC, Aura and Shake editor saves it and keeps the editor open.
+- **Locked layers**: Q, W, S, Ctrl+D and Delete leave them alone and say so.
+- **Filters**: the Intensity slider only changes the strength of the filter that is on the layer.
+- **Packs** no longer contain the folders your LUT files are in. On import, MixTape looks for a LUT of the same name beside the pack and in your media folders.
+- **Right-click › Delete** follows Ripple, like the Delete key.
+
 ## New in 0.11
 
 - **Live transitions**: clips keep playing inside a transition, and later trims and effects show in it. **Footage → Stills** keeps the old still pictures. A covering Cut changes from A to B on the cut itself (see Transitions above).

@@ -10,9 +10,10 @@ import { SHAPE_LIST, SHAPE_DEFAULTS, shapeD } from './shapes.js';
 import { openPresetExport, importPack, locateMedia } from './packs.js';
 import { listPresets, insertPreset, applyPresetLook, deletePreset, promptSavePreset, presetGroup, saveCurvePreset, askText, refreshThumb } from './userpresets.js';
 import { importDialog, importPaths, addMediaClip, removeMedia } from './media.js';
-import { applyEffect, applyFilter, addTextClip, addShapeClip, addSolid, addAdjustment, addNull, addEmptyGroup, addCamera } from './ops.js';
+import { applyEffect, applyFilter, setFilterIntensity, addTextClip, addShapeClip, addSolid, addAdjustment, addNull, addEmptyGroup, addCamera } from './ops.js';
 import { groupSelection, parentSelectionToNewNull } from './clipmenu.js';
 import { ensureSfx } from './sfx.js';
+import { evalProp } from './keyframes.js';
 import { effectPreview } from './fxpreview.js';
 import { layoutState, setDrawerOpen, drawerOpen, rememberTab } from './layout.js';
 
@@ -446,15 +447,16 @@ function renderEffects(root) {
 function renderFilters(root) {
   const sc = selectedClip();
   const cur = sc && sc.effects.find((f) => f.filter);
+  if (cur) ui.filterIntensity = Math.round(evalProp(cur.params.intensity, localNow() - sc.start)); // the slider shows this layer's filter
   const inten = el('input', { type: 'range', min: 0, max: 100, step: 1, value: ui.filterIntensity });
   const lab = el('span', { class: 'muted small' }, `${ui.filterIntensity}%`);
   inten.addEventListener('input', () => { ui.filterIntensity = Number(inten.value); lab.textContent = `${ui.filterIntensity}%`; });
-  inten.addEventListener('change', () => { if (cur) applyFilter(cur.filter, ui.filterIntensity); });
+  inten.addEventListener('change', () => setFilterIntensity(ui.filterIntensity));
   root.appendChild(el('div', { class: 'field-row' }, el('label', {}, 'Intensity'), inten, lab));
   root.appendChild(el('div', { class: 'hint' }, 'A filter adds a Color Grade effect you can fine-tune in the Effects tab on the right.'));
   const grid = el('div', { class: 'tile-grid' });
   FILTERS.forEach((f) => {
-    grid.appendChild(el('div', { class: `tile ${cur && cur.filter === f.name ? 'selected' : ''}`, onclick: () => applyFilter(f.name, ui.filterIntensity) },
+    grid.appendChild(el('div', { class: `tile ${cur && cur.filter === f.name ? 'selected' : ''}`, onclick: () => { applyFilter(f.name, ui.filterIntensity); renderContent(); } },
       el('div', { class: 'tprev', style: { background: f.css } }), el('div', { class: 'tname' }, f.name)));
   });
   root.appendChild(grid);

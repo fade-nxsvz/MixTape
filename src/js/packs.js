@@ -22,6 +22,16 @@ export { isPack as isPackPath };
 const base = (p) => String(p || '').split(/[\\/]/).pop();
 const dirOf = (p) => String(p || '').replace(/[\\/][^\\/]*$/, '');
 const clone = (o) => JSON.parse(JSON.stringify(o));
+const lutOf = (v) => (v && v.type === 'lut_file' && v.params && v.params.file && v.params.file.v ? v.params.file : null);
+// A copy that names its LUT files without the folders they are in.
+const shareClone = (o) => JSON.parse(JSON.stringify(o), (k, v) => { const f = lutOf(v); if (f) f.v = base(f.v); return v; });
+// And back: point them at files of the same name on this PC. One that isn't found keeps its name, and the layer asks for it.
+async function relinkLuts(o, dirs) {
+  const list = []; const walk = (v) => { if (!v || typeof v !== 'object') return; const f = lutOf(v); if (f) list.push(f); Object.values(v).forEach(walk); }; walk(o);
+  if (!list.length) return;
+  const found = await window.api.findMedia(list.map((f) => ({ path: '', name: base(f.v) })), dirs);
+  list.forEach((f, i) => { if (found[i]) f.v = found[i]; });
+}
 
 // ---------- export ----------
 // A media entry as it goes into a pack: what it is, not where it was.
@@ -39,7 +49,7 @@ function shareClips(tracks) {
   return tracks;
 }
 function sharePreset(p) {
-  const q = clone(p);
+  const q = shareClone(p);
   if (q.pack) { q.pack.media = (q.pack.media || []).map(shareMedia); q.pack.rows.forEach((r) => shareClips([{ clips: r.clips }])); }
   return q;
 }
@@ -55,7 +65,7 @@ async function writePack(name, body, to) {
 // `to`: write there without asking (the self-test uses it).
 export async function exportProjectPack(to) {
   if (!state.project) return;
-  const P = clone(state.project);
+  const P = shareClone(state.project);
   P.media = P.media.map(shareMedia);
   shareClips(P.tracks);
   const file = await writePack(P.name || 'Project', { kind: 'project', project: P }, to);
@@ -156,6 +166,7 @@ export async function importPack(file, { openProject } = {}) {
     const P = pack.project;
     P.media = P.media || [];
     const lost = await relink(P.media, dirs);
+    await relinkLuts(P.tracks, dirs);
     P.name = P.name || pack.name || 'Imported';
     const path = await window.api.newProjectPath(P.name);
     P.name = base(path).replace(/\.mixtape$/, '');
@@ -176,6 +187,7 @@ export async function importPack(file, { openProject } = {}) {
     const p = clone(raw);
     if (!p.id || have.has(p.id)) p.id = uid(p.type === 'graph' ? 'crv' : 'pre');
     if (p.pack) lost += await relink(p.pack.media || [], dirs);
+    await relinkLuts(p, dirs);
     p.imported = Date.now();
     await window.api.savePreset(p);
     have.add(p.id); if (p.type === 'look') looks++; else n++;

@@ -1,5 +1,5 @@
 // Right-click menu for layers on the timeline (and the layer actions it shares with keyboard shortcuts).
-import { state, findClip, select, commit, selection, enterGroup, removeClip, placeClip } from './state.js';
+import { state, findClip, select, commit, selection, enterGroup, placeClip } from './state.js';
 import { copySelection, pasteClips, hasClipboard, hasAttrSource, openPasteAttributes } from './clipboard.js';
 import { copyKeys, pasteKeys, hasKeyClipboard } from './keyclip.js';
 import { promptSavePreset } from './userpresets.js';
@@ -78,7 +78,7 @@ export function openClipMenu(x, y, clip) {
     item('splitl', 'Split and delete left', async () => (await import('./timeline.js')).splitDelete('left'), { key: 'Q' }),
     item('splitr', 'Split and delete right', async () => (await import('./timeline.js')).splitDelete('right'), { key: 'W' }),
     ...(!multi && ['video', 'image', 'audio'].includes(clip.kind) ? [item('film', 'Replace with…', async () => (await import('./replace.js')).openReplace(clip.id))] : []),
-    item('trash', multi ? `Delete ${sel.length} layers` : 'Delete', () => { sel.forEach((id) => removeClip(id)); select(null); commit(); }, { key: 'Del' }));
+    item('trash', multi ? `Delete ${sel.length} layers` : 'Delete', async () => (await import('./timeline.js')).deleteSelected(), { key: 'Del' }));
   menuEl = el('div', { class: 'ctx-menu' }, ...items);
   document.body.appendChild(menuEl);
   const r = menuEl.getBoundingClientRect();

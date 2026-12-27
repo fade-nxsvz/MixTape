@@ -101,6 +101,22 @@ export function toast(msg, kind = 'info', ms = 3200, action = null) {
   toastTimer = setTimeout(() => { t.className = 'toast'; }, ms);
 }
 
+// A yes / no question shown over the page.
+export function askYesNo(title, body, okLabel) {
+  return new Promise((resolve) => {
+    const done = (v) => { window.removeEventListener('keydown', onKey, true); back.remove(); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); } };
+    const modal = el('div', { class: 'modal small' },
+      el('div', { class: 'modal-head' }, title, el('button', { class: 'icon-btn', onclick: () => done(false) }, icon('x', 16))),
+      el('div', { class: 'modal-body' }, ...body),
+      el('div', { class: 'modal-foot' }, el('button', { class: 'btn', onclick: () => done(false) }, 'Cancel'), el('button', { class: 'btn primary', onclick: () => done(true) }, okLabel)));
+    const back = el('div', { class: 'modal-back' }, modal);
+    back.addEventListener('pointerdown', (e) => { if (e.target === back) done(false); });
+    window.addEventListener('keydown', onKey, true);
+    document.getElementById('modal-root').appendChild(back);
+  });
+}
+
 // Inline SVG icons (simple strokes, 24x24 viewBox).
 const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',

@@ -331,27 +331,43 @@ function closeDraft() {
   restoreStash(d.stash);
 }
 
-async function saveDraft() {
+// stay: keep the editor open (Ctrl+S); the next save then replaces this one. One at a time: a second quick Ctrl+S
+// waits for the first, which gives the draft its id.
+export function saveDraft({ stay = false } = {}) {
+  const d = state.draft;
+  d.saving = (d.saving || Promise.resolve()).then(async () => {
+    if (state.draft !== d) return;
+    try { await writeDraft(stay); } catch (e) { toast(`Could not save: ${e.message || e}`, 'error', 8000); }
+  });
+  return d.saving;
+}
+async function writeDraft(stay) {
   const d = state.draft; const P = state.project;
   const rows = P.tracks.filter((t) => t.clips.length).map((t, i) => ({ type: t.type, row: i, clips: deepClone(t.clips) }));
   const used = new Set(); let duration = 0; let slots = 0;
   walkClips((c) => { if (c.mediaId) used.add(c.mediaId); if (c.slot) slots++; }, rows);
   rows.forEach((r) => r.clips.forEach((c) => { duration = Math.max(duration, c.start + c.duration); }));
-  if (LOOKS[d.kind]) { await saveLook(d); return; }
+  if (LOOKS[d.kind]) { await saveLook(d, stay); return; }
   if (!rows.length) { toast('Add at least one layer first.', 'warn'); return; }
   if (!slots) toast('This transition has no Subject or Full frame layer, so it will look the same on every layer.', 'warn', 7000);
   const w = 240; const h = Math.max(2, Math.round((w * P.height) / P.width / 2) * 2);
   const thumb = (await renderTracks(P.tracks, duration * 0.75, w, h, { bg: '#000000', mediaOf: media })).toDataURL('image/jpeg', 0.8);
-  await savePreset({
+  const made = {
     id: (d.preset && d.preset.id) || uid('trn'), type: 'transition', version: 1, name: d.name, kind: d.kind, duration, created: (d.preset && d.preset.created) || Date.now(),
     project: { width: P.width, height: P.height, fps: P.fps }, thumb, ...(d.kind === 'cut' && Number.isFinite(d.takeover) ? { takeover: Math.min(duration, d.takeover) } : {}),
     pack: { rows, duration, media: deepClone(P.media.filter((m) => used.has(m.id))) },
-  });
-  closeDraft();
+  };
+  await savePreset(made);
+  if (stay) draftSaved(d, made); else closeDraft();
   toast(`Saved transition "${d.name}".`, 'ok');
 }
 
-async function saveLook(d) {
+function draftSaved(d, made) {
+  if (state.draft !== d) return;
+  d.preset = made;
+  document.getElementById('save-state').textContent = 'Saved';
+}
+async function saveLook(d, stay) {
   const P = state.project; const targets = [];
   walkClips((c) => { if (c.lookTarget) targets.unshift(c); });
   const used = targets.filter((c) => c.effects.length);
@@ -361,9 +377,10 @@ async function saveLook(d) {
   const h = Math.max(2, Math.round((240 * P.height) / P.width / 2) * 2);
   const thumb = (await renderTracks(P.tracks, used[0].duration / 4, 240, h, { bg: '#000000', mediaOf: media })).toDataURL('image/jpeg', 0.8);
   const keep = d.preset || {};
-  await savePreset({ id: keep.id || uid('look'), type: 'look', version: 1, name: d.name, kind: d.kind, created: keep.created || Date.now(), thumb, duration: used[0].duration,
-    ...(keep.behind ? { behind: true } : {}), ...(one ? { effects: layers[0].effects } : { layers }) });
-  closeDraft();
+  const made = { id: keep.id || uid('look'), type: 'look', version: 1, name: d.name, kind: d.kind, created: keep.created || Date.now(), thumb, duration: used[0].duration,
+    ...(keep.behind ? { behind: true } : {}), ...(one ? { effects: layers[0].effects } : { layers }) };
+  await savePreset(made);
+  if (stay) draftSaved(d, made); else closeDraft();
   toast(`Saved "${d.name}".`, 'ok');
 }
 
@@ -373,7 +390,7 @@ function drawBar() {
   const d = state.draft;
   if (!d) return;
   const foot = (label) => [el('button', { class: 'btn small', onclick: closeDraft }, 'Cancel'),
-    el('button', { class: 'btn small primary', onclick: () => saveDraft().catch((e) => toast(`Could not save: ${e.message || e}`, 'error', 8000)) }, label)];
+    el('button', { class: 'btn small primary', onclick: () => saveDraft() }, label)];
   if (LOOKS[d.kind]) {
     document.getElementById('timeline').prepend(el('div', { id: 'trans-bar' }, el('span', { class: 'trans-title' }, `${LOOKS[d.kind]}: ${d.name}`),
       el('span', { class: 'muted small' }, `Add effects to the ${{ cc: 'adjustment layer', aura: 'sample subject', shake: 'sample picture' }[d.kind]}, then save. Your film comes back afterwards.`), ...foot(`Save ${LOOKS[d.kind]}`)));

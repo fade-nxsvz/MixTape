@@ -2,7 +2,7 @@
 import { state, on, emit, commit, select, findClip, media, fits, addTrack, projectDuration, splitClip, duplicateClip, removeClip, undo, redo, selectedClip, trackTypeFor, ctxTracks, ctxOffset, ctxGroups, ctxGroup, enterGroup, exitGroup, selection, slideGroupContents } from './state.js';
 import { openClipMenu } from './clipmenu.js';
 import { toggleGraph } from './grapheditor.js';
-import { el, icon, clamp, debounce } from './util.js';
+import { el, icon, clamp, debounce, toast } from './util.js';
 import { keyTimes, keyIndexAt, toggleKey, forEachProp, shiftKeys, keySnapshot, scaleKeys, remapped, retimeContents, followShift } from './keyframes.js';
 import { volumeAt } from './audiofx.js';
 import { seek, pause, requestRender } from './player.js';
@@ -360,10 +360,15 @@ function dragAutoScroll(onScroll) {
 }
 
 // ---------- editing commands ----------
+// The selected layers that may be changed. When all of them are locked it says so, and nothing else is changed instead.
+function freeSelection() {
+  const all = selection().map((id) => findClip(id)).filter(Boolean); const free = all.filter((f) => !f.track.locked);
+  if (all.length && !free.length) toast(all.length > 1 ? 'Those layers are locked.' : 'That layer is locked.', 'warn');
+  return free;
+}
 // Layers to cut: the selection, or everything under the playhead when nothing is selected.
 function cutTargets() {
-  const sel = selection().map((id) => findClip(id)).filter((f) => f && !f.track.locked).map((f) => f.clip);
-  if (sel.length) return sel;
+  if (selection().length) return freeSelection().map((f) => f.clip);
   const O = ctxOffset(); const out = [];
   for (const tr of ctxTracks()) for (const x of tr.clips) if (state.time - O > x.start && state.time - O < x.start + x.duration && !tr.locked) out.push(x);
   return out;
@@ -415,7 +420,7 @@ export function splitDelete(side) {
   }
 }
 export function splitSelected() {
-  const targets = selection().map((id) => findClip(id)).filter((f) => !f.track.locked).map((f) => f.clip);
+  const targets = freeSelection().map((f) => f.clip);
   if (!state.sel) { // split everything under the playhead
     const O = ctxOffset();
     for (const tr of ctxTracks()) for (const x of tr.clips) if (state.time - O > x.start && state.time - O < x.start + x.duration && !tr.locked) targets.push(x);
@@ -430,7 +435,7 @@ export function deleteSelected() {
     if (f && !f.track.locked) { forEachProp(f.clip, (p) => { if (keyIndexAt(p, t) >= 0) toggleKey(p, t); }); commit(); }
     return;
   }
-  const found = selection().map((id) => findClip(id)).filter((f) => f && !f.track.locked);
+  const found = freeSelection();
   if (!found.length) return;
   const ripple = rippleOn();
   // latest first, so each pull-back leaves the earlier clips' positions alone
@@ -455,7 +460,7 @@ export function jumpBeat(dir) {
 }
 export function duplicateSelected() {
   // several layers are copied as one block after the last of them, and links between them go to the copies
-  const from = selection().map((id) => findClip(id).clip); if (!from.length) return;
+  const from = freeSelection().map((f) => f.clip); if (!from.length) return;
   const by = Math.max(...from.map((c) => c.start + c.duration)) - Math.min(...from.map((c) => c.start));
   const made = from.map((c) => duplicateClip(c.id, by));
   from.forEach((c, i) => { const p = from.findIndex((x) => x.id === c.parent); if (p >= 0) { made[i].parent = made[p].id; if (c.parentBase) made[i].parentBase = structuredClone(c.parentBase); } });

@@ -2,7 +2,7 @@
 import { state, commit, makeClip, placeClip, select, selectedClip, emit, localNow, projectDuration, selection, findClip } from './state.js';
 import { makeCameraProps } from './cam3d.js';
 import { EFFECT_MAP } from './effects.js';
-import { prop } from './keyframes.js';
+import { prop, setValue } from './keyframes.js';
 import { uid, hexToRgba, toast } from './util.js';
 import { DEFAULT_TEXT, DEFAULT_SHAPE, FILTERS } from './presets.js';
 import { SHAPE_DEFAULTS, SHAPE_INFO } from './shapes.js';
@@ -73,6 +73,22 @@ export function applyFilter(name, intensity = 100) {
   commit();
   if (more.length) toast(`Applied ${name} to ${plural(more.length + 1)}`, 'ok');
   emit('fxadded', { clip, fx });
+}
+// The strength of the filter that is on the selected layers now; everything else about it stays as it is.
+export function setFilterIntensity(intensity) {
+  const main = selectedClip(); if (!main) return;
+  let any = false;
+  for (const c of [main, ...alsoSelected()]) {
+    const fx = (c.effects || []).find((e) => e.filter); const f = fx && FILTERS.find((x) => x.name === fx.filter); if (!f) continue;
+    const t = localNow() - c.start;
+    setValue(fx.params.intensity, t, intensity);
+    for (const [type, params, scaled = []] of f.fx || []) {
+      const e = c.effects.find((x) => x.filterExtra === f.name && x.type === type);
+      if (e) for (const key of scaled) if (e.params[key]) setValue(e.params[key], t, (params[key] * intensity) / 100);
+    }
+    any = true;
+  }
+  if (any) commit();
 }
 function filterOn(clip, f, name, intensity) {
   const existing = clip.effects.find((fx) => fx.filter);

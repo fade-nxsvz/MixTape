@@ -44,6 +44,12 @@ async function goHome() {
   showHome();
 }
 
+// Save, from the keyboard and the menu. While a transition or look is being made, that is what it saves.
+async function saveNow() {
+  if (state.draft) { await (await import('./transui.js')).saveDraft({ stay: true }); return; }
+  await updateThumb();
+  try { await saveProject(); toast('Saved', 'ok'); } catch (e) { emit('savefailed', e); toast(`MixTape couldn't save this project: ${e.message || e}`, 'error', 12000, { label: 'Try again', run: saveNow }); }
+}
 async function updateThumb() {
   if (!state.project) return;
   try {
@@ -81,7 +87,7 @@ function buildMenu() {
     item('Import media…', 'import', () => importDialog()),
     item('Import 3D model…', '', async () => { const ps = await window.api.openMedia('model'); if (ps && ps.length) { const M = await import('./models.js'); for (const p of ps) await M.importModelLayer(p); } }),
     item('Add a project as a layer…', '', async () => (await import('./projectlayer.js')).openProjectPicker()),
-    item('Save', 'save', async () => { await updateThumb(); await saveProject(); toast('Saved', 'ok'); }),
+    item('Save', 'save', saveNow),
     item('Save as…', 'saveAs', saveAs),
     item('Export…', 'export', openExportDialog),
     el('div', { class: 'sep' }),
@@ -205,7 +211,7 @@ const ACTION_RUN = {
   snap: () => { state.snap = !state.snap; toast(`Snapping ${state.snap ? 'on' : 'off'}`); },
   zoomIn: () => setZoom(state.zoom * 1.4),
   zoomOut: () => setZoom(state.zoom / 1.4),
-  save: () => updateThumb().then(saveProject).then(() => toast('Saved', 'ok')),
+  save: () => saveNow(),
   saveAs: () => saveAs(),
   export: () => openExportDialog(),
   import: () => importDialog(),
@@ -293,8 +299,14 @@ async function boot() {
   name.addEventListener('change', () => { if (state.project) { state.project.name = name.value.trim() || 'Untitled'; commit(); } });
   name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur(); });
   const saveState = document.getElementById('save-state');
-  on('saved', () => { saveState.textContent = `Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`; });
-  on('project', () => { saveState.textContent = 'Saving…'; });
+  let unsaved = false; // the last save failed
+  on('savefailed', (e) => {
+    saveState.textContent = 'Not saved';
+    if (!unsaved) toast(`MixTape couldn't save this project: ${e.message || e}`, 'error', 12000, { label: 'Try again', run: saveNow });
+    unsaved = true;
+  });
+  on('saved', () => { unsaved = false; saveState.textContent = `Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`; });
+  on('project', () => { saveState.textContent = unsaved ? 'Not saved' : state.draft ? 'Not saved yet' : 'Saving…'; });
   on('rendered', debounce(updateThumb, 4000));
   window.addEventListener('beforeunload', (e) => { if (!saveProjectClosing()) e.preventDefault(); });
 

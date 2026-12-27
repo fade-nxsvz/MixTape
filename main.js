@@ -415,14 +415,21 @@ ipcMain.handle('project:newPath', async (e, name) => {
 });
 let writeNo = 0;
 const closingWrites = new Map(); // file -> the number of its last save made while closing
-ipcMain.handle('project:write', async (e, file, json) => {
+const writing = new Map(); // file -> its last save: saves of one file run one after another, in order
+ipcMain.handle('project:write', (e, file, json) => {
   const n = ++writeNo;
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = file + '.tmp';
-  await fsp.writeFile(tmp, json, 'utf8');
-  if ((closingWrites.get(file) || 0) > n) { await fsp.rm(tmp, { force: true }); return true; } // a newer save went first
-  await fsp.rename(tmp, file);
-  return true;
+  const job = (writing.get(file) || Promise.resolve()).catch(() => {}).then(async () => {
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp';
+    await fsp.writeFile(tmp, json, 'utf8');
+    if ((closingWrites.get(file) || 0) > n) { await fsp.rm(tmp, { force: true }); return true; } // a newer save went first
+    await fsp.rename(tmp, file);
+    return true;
+  });
+  writing.set(file, job);
+  const done = () => { if (writing.get(file) === job) writing.delete(file); };
+  job.then(done, done);
+  return job;
 });
 // The save made while the window closes: the page waits for it, because an ordinary one is cut off when the app quits.
 // Answers false when it failed: the window then stays open, and the question below can still close it.
@@ -825,11 +832,17 @@ function buildExportArgs(o, filterFile) {
         'aformat=sample_rates=48000:channel_layouts=stereo', ...(fx ? audioFxChain(fx, n, i) : [])];
       const tail = [];
       tail.push(...(fx ? audioFxTail(fx, n) : []), s.volAuto ? `volume=volume='${autoExpr(s.volAuto, n)}':eval=frame` : `volume=${n(s.volume)}`);
-      if (s.fadeIn > 0) tail.push(`afade=t=in:st=0:d=${n(s.fadeIn)}`);
-      if (s.fadeOut > 0) tail.push(`afade=t=out:st=${n(Math.max(0, s.dur - s.fadeOut))}:d=${n(s.fadeOut)}`);
+      // the fades run on the clip's own time, so a part that begins or ends inside a fade keeps its level
+      if (s.fadeIn > 0 || s.fadeOut > 0) {
+        if (s.cut > 0) tail.push(`asetpts=PTS+${n(s.cut)}/TB`);
+        if (s.fadeIn > 0) tail.push(`afade=t=in:st=0:d=${n(s.fadeIn)}`);
+        if (s.fadeOut > 0) tail.push(`afade=t=out:st=${n(Math.max(0, s.clipDur - s.fadeOut))}:d=${n(s.fadeOut)}`);
+        if (s.cut > 0) tail.push(`asetpts=PTS-${n(s.cut)}/TB`);
+      }
       tail.push(`atrim=end=${n(s.dur)}`);
       const ms = Math.max(0, Math.round(s.start * 1000));
-      if (ms > 0) tail.push(`adelay=delays=${ms}:all=1`);
+      // adelay after a trim leaves broken time stamps, and one such sound silenced the whole export: count them anew
+      if (ms > 0) tail.push(`adelay=delays=${ms}:all=1`, 'asetpts=N/SR/TB');
       const revAuto = fx && fx.auto && fx.auto.reverb;
       if (fx && (fx.reverb > 0 || revAuto)) {
         const ir = nextInput++;
@@ -847,7 +860,8 @@ function buildExportArgs(o, filterFile) {
       } else filters.push(`[${i + 1}:a]${[...chain, ...tail].join(',')}[a${i}]`);
       labels.push(`[a${i}]`);
     });
-    filters.push(`${labels.join('')}amix=inputs=${segs.length}:duration=longest:normalize=0:dropout_transition=0,apad[aout]`);
+    // silence up to the end of the video. Without a length apad never ends, and ffmpeg then sometimes hung for good
+    filters.push(`${labels.join('')}amix=inputs=${segs.length}:duration=longest:normalize=0:dropout_transition=0,apad=whole_dur=${n(o.duration)}[aout]`);
   }
   const graph = filters.join(';');
   if (graph.length > 6000) { fs.writeFileSync(filterFile, graph); args.push('-/filter_complex', filterFile); }
@@ -880,9 +894,12 @@ ipcMain.handle('export:start', async (e, o) => {
   const id = ++jobSeq;
   const filterFile = path.join(os.tmpdir(), `mixtape-filter-${process.pid}-${id}.txt`);
   await ensureFilters();
-  const args = buildExportArgs(o, filterFile);
+  // written beside the target and moved over it at the end, so a cancelled or failed export leaves an older video alone
+  const ext = path.extname(o.output);
+  const part = `${o.output.slice(0, o.output.length - ext.length)}.exporting-${process.pid}-${id}${ext}`;
+  const args = buildExportArgs({ ...o, output: part }, filterFile);
   const proc = spawn(FFMPEG, args, { windowsHide: true });
-  const job = { proc, err: '', dead: false, exit: null, output: o.output, filterFile, args };
+  const job = { proc, err: '', dead: false, exit: null, output: o.output, part, filterFile, args };
   job.exit = new Promise((resolve) => {
     proc.on('error', (er) => { job.dead = true; job.err += String(er); resolve(-1); });
     proc.on('close', (code) => { job.dead = true; resolve(code); });
@@ -913,8 +930,15 @@ ipcMain.handle('export:finish', async (e, id) => {
   jobs.delete(id);
   fsp.unlink(job.filterFile).catch(() => {});
   let size = 0;
-  try { size = (await fsp.stat(job.output)).size; } catch { /* none */ }
-  return { ok: code === 0 && size > 0, code, size, error: code === 0 ? '' : job.err.slice(-1500), output: job.output };
+  try { size = (await fsp.stat(job.part)).size; } catch { /* none */ }
+  if (code !== 0 || !size) {
+    fsp.unlink(job.part).catch(() => {});
+    return { ok: false, code, size, error: job.err.slice(-1500) || 'The encoder wrote no video.', output: job.output };
+  }
+  try { await fsp.rename(job.part, job.output); } catch (err) {
+    return { ok: false, code, size, error: `The video is finished, but it could not replace ${job.output} (${err.code || err.message}). Another program may have that file open.\nYour new video is here: ${job.part}`, output: job.part };
+  }
+  return { ok: true, code, size, error: '', output: job.output };
 });
 ipcMain.handle('export:cancel', async (e, id) => {
   const job = jobs.get(id);
@@ -923,7 +947,7 @@ ipcMain.handle('export:cancel', async (e, id) => {
   job.proc.kill('SIGKILL');
   await job.exit;
   jobs.delete(id);
-  fsp.unlink(job.output).catch(() => {});
+  await fsp.unlink(job.part).catch(() => {});
   fsp.unlink(job.filterFile).catch(() => {});
   return true;
 });

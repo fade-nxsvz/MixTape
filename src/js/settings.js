@@ -1,6 +1,6 @@
 // Settings: every app-wide setting on one page, opened from the gear on the home screen, the editor's top bar or
 // menu, or Ctrl+comma. Project settings (canvas, frame rate) stay in the editor's Details tab.
-import { el, icon, toast } from './util.js';
+import { el, icon, toast, askYesNo as ask } from './util.js';
 import { state, emit, ASPECTS, saveProject } from './state.js';
 import { APPEARANCE, appearancePref, setAppearance, glowPref, setGlow, themePref, setThemePref, SIZES, sizePref, setSizePref } from './theme.js';
 import { rippleOn, setRipple, returnOnStop, setReturnOnStop, anchorAlt, setAnchorAlt, centerSnap, setCenterSnap, edgeMode, setEdgeMode } from './editprefs.js';
@@ -33,22 +33,6 @@ function toggle(value, onChange) {
 }
 const btn = (label, run, cls = '') => el('button', { class: `btn ${cls}`, onclick: run }, label);
 const section = (id, title, ...kids) => el('section', { class: 'set-sect', id: `set-${id}`, 'data-id': id }, el('h2', {}, title), ...kids);
-
-// A yes / no question shown over the page.
-function ask(title, body, okLabel) {
-  return new Promise((resolve) => {
-    const done = (v) => { window.removeEventListener('keydown', onKey, true); back.remove(); resolve(v); };
-    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); } };
-    const modal = el('div', { class: 'modal small' },
-      el('div', { class: 'modal-head' }, title, el('button', { class: 'icon-btn', onclick: () => done(false) }, icon('x', 16))),
-      el('div', { class: 'modal-body' }, ...body),
-      el('div', { class: 'modal-foot' }, btn('Cancel', () => done(false)), btn(okLabel, () => done(true), 'primary')));
-    const back = el('div', { class: 'modal-back' }, modal);
-    back.addEventListener('pointerdown', (e) => { if (e.target === back) done(false); });
-    window.addEventListener('keydown', onKey, true);
-    document.getElementById('modal-root').appendChild(back);
-  });
-}
 
 const layoutNotes = {
   rewind: 'Timeline above the picture', mirror: 'Inspector on the left', vault: 'Full-height media bin',
