@@ -1,5 +1,5 @@
 // Timeline: tracks, clips (move / trim / snap / cross-track), ruler, playhead, keyframe markers, waveforms.
-import { state, on, emit, commit, select, findClip, media, fits, addTrack, projectDuration, splitClip, duplicateClip, removeClip, undo, redo, selectedClip, trackTypeFor, ctxTracks, ctxOffset, ctxGroups, ctxGroup, enterGroup, exitGroup, selection, slideGroupContents } from './state.js';
+import { state, on, emit, commit, select, findClip, media, fits, addTrack, projectDuration, splitClip, duplicateClips, handOver, removeClip, undo, redo, selectedClip, trackTypeFor, ctxTracks, ctxOffset, ctxGroups, ctxGroup, enterGroup, exitGroup, selection, slideGroupContents } from './state.js';
 import { openClipMenu } from './clipmenu.js';
 import { toggleGraph } from './grapheditor.js';
 import { el, icon, clamp, debounce, toast } from './util.js';
@@ -9,6 +9,7 @@ import { seek, pause, requestRender } from './player.js';
 import { getPeaks, loadPeaks, addMediaClip, importPaths } from './media.js';
 import { beatMarks } from './beats.js';
 import { beatTarget, markBeat } from './beatedit.js';
+import { offCut } from './transplan.js';
 import { rippleOn, setRipple, onEditPrefs, edgeMode } from './editprefs.js';
 import { tok, tokA } from './theme.js';
 import { edgeJump, edgeSpeed, EDGE_REPEAT_MS, EDGE_JUMP, overviewMap } from './timenav.js';
@@ -392,7 +393,7 @@ export function splitDelete(side) {
       // right after a split the playhead stands on the cut: W takes the piece after it, Q the piece before it
       const tr = findClip(c.id).track; const edge = Math.abs(local - c.duration) < fr; const twin = tr.clips.find((x) => x !== c && x.kind === c.kind && x.mediaId === c.mediaId && x.name === c.name && Math.abs(x.start - c.start - c.duration) < 1e-3);
       const gone = edge && twin && (side === 'right' ? twin : c); if (!gone) continue;
-      const end = gone.start + gone.duration; removeClip(gone.id); if (ripple) { pullBack(tr, end, gone.duration); if (gone === c) head = Math.min(head, offsetOf(twin) + twin.start); }
+      const end = gone.start + gone.duration; handOver(gone.id, gone === c ? twin.id : c.id, gone === c ? 'B' : 'A'); removeClip(gone.id); if (ripple) { pullBack(tr, end, gone.duration); if (gone === c) head = Math.min(head, offsetOf(twin) + twin.start); }
       if (gone === c) select(twin.id);
       any = true; continue;
     }
@@ -462,8 +463,7 @@ export function duplicateSelected() {
   // several layers are copied as one block after the last of them, and links between them go to the copies
   const from = freeSelection().map((f) => f.clip); if (!from.length) return;
   const by = Math.max(...from.map((c) => c.start + c.duration)) - Math.min(...from.map((c) => c.start));
-  const made = from.map((c) => duplicateClip(c.id, by));
-  from.forEach((c, i) => { const p = from.findIndex((x) => x.id === c.parent); if (p >= 0) { made[i].parent = made[p].id; if (c.parentBase) made[i].parentBase = structuredClone(c.parentBase); } });
+  const made = duplicateClips(from.map((c) => c.id), by);
   select(null); made.forEach((c) => select(c.id, true)); commit();
 }
 export function jumpKey(dir) {
@@ -581,6 +581,7 @@ function clipEl(c, tr) {
   const label = el('div', { class: 'clabel' }, icon(KIND_ICON[c.kind] || 'film', 12), el('span', {}, c.kind === 'text' ? (c.text.content || 'Text').replace(/\n/g, ' ') : c.name));
   if (c.kind === 'group') label.appendChild(el('span', { class: 'fxcount' }, `${(c.tracks || []).reduce((n, t) => n + t.clips.length, 0)} layers`));
   if (c.parent) label.appendChild(icon('link', 12));
+  if (c.trans && offCut(c, ctxTracks().flatMap((t) => t.clips))) { node.classList.add('offcut'); node.title = 'The clips of this transition no longer meet here.'; }
   if (c.threeD) label.appendChild(el('span', { class: 'fxcount' }, '3D'));
   if ((c.masks || []).length || c.matte) label.appendChild(icon('mask', 12));
   if (c.effects.length) label.appendChild(el('span', { class: 'fxcount' }, `fx ${c.effects.length}`));

@@ -65,7 +65,7 @@ export async function renderTransitions(root, sub) {
   root.appendChild(el('button', { class: 'btn block accent', onclick: () => newTransition(kind) }, icon('plus', 16), 'New transition'));
   root.appendChild(el('div', { class: 'field-row' }, el('label', {}, 'Timing'), timingSeg(kind)));
   root.appendChild(el('div', { class: 'field-row' }, el('label', {}, 'Footage'), liveSeg()));
-  root.appendChild(el('div', { class: 'hint' }, 'Live clips play up to their own end, and stand still past it. Cut-out subjects are always still pictures.'));
+  root.appendChild(el('div', { class: 'hint' }, 'Live clips play up to their own end, and stand still past it. With Insert, and in an Intro, they use the footage beyond their trim first, if there is any. Cut-out subjects are always still pictures.'));
   root.appendChild(el('div', { class: 'hint' }, `${KINDS[kind]}: ${KIND_HELP[kind]}${kind === 'cut' ? ' You can also drag one onto a cut on the timeline.' : ''} Movements for one layer (slide, zoom, spin…) are on its Animation tab.`));
   const holder = el('div', {});
   root.appendChild(holder);

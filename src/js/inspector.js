@@ -22,6 +22,7 @@ import { makeMask, makePathMask, MASK_MODES, MATTE_MODES, MASK_SHAPES } from './
 import { make3D, defaultZoom, activeCamera } from './cam3d.js';
 import { makePlace } from './scene3dhook.js';
 import { ctxTracks, localNow } from './state.js';
+import { offCut } from './transplan.js';
 import { layerSizes } from './xform.js';
 import { enginePicker, smoothState, renderSmooth, toolPrefs, saveToolPrefs } from './aitools.js';
 import { toast, mediaUrl, foldHints } from './util.js';
@@ -518,6 +519,8 @@ function shadowSection(c) {
 
 // An applied transition: its backdrop colour and its cut-outs, without opening the group.
 function transitionRows(g) {
+  if (offCut(g, ctxTracks().flatMap((t) => t.clips))) bodyEl.append(el('div', { class: 'hint warn' }, 'The clips of this transition no longer meet here. Put them back together and it goes to their cut, or remove it.'),
+    el('div', { class: 'field-row' }, el('button', { class: 'btn', onclick: () => { removeClip(g.id); select(null); commit(); } }, icon('trash', 15), 'Remove transition')));
   const inside = []; walkClips((x) => inside.push(x), g.tracks);
   const back = inside.filter((x) => x.kind === 'solid' && x.backdrop);
   if (back.length) {

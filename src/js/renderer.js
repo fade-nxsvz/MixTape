@@ -407,7 +407,7 @@ export class Renderer {
     const list = [];
     for (let i = tracks.length - 1; i >= 0; i--) {
       for (const clip of tracks[i].clips) {
-        if (clip.hidden || mattes.has(clip.id) || doubled.has(clip.id) || ctx.tctx < clip.start - 1e-9 || ctx.tctx >= clip.start + clip.duration - 1e-9) continue;
+        if (clip.hidden || mattes.has(clip.id) || doubled.has(clip.id) || ctx.tctx < clip.start - (clip.run ? clip.run[0] : 0) - 1e-9 || ctx.tctx >= clip.start + clip.duration + (clip.run ? clip.run[1] : 0) - 1e-9) continue;
         list.push(clip);
       }
     }

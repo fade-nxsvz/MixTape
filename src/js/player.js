@@ -87,7 +87,7 @@ function syncMedia(t, playing) {
       if (taken.has(SRC.elKey(c))) return;
       const m = media(c.mediaId);
       if (!m || m.missing) return; // a missing file is drawn as a placeholder and stays silent
-      const el = SRC.mediaElFor(c, m);
+      const el = SRC.mediaElFor(c, m); if (el._held > 0) return;
       const S = SRC.sourceOf(c, m);
       const active = t >= info.from && t < info.to;
       if (!active) {
@@ -141,10 +141,11 @@ function syncMedia(t, playing) {
         if (!el.paused) el.pause();
         // paused: exactly this frame. A slowed clip moves less than a frame per step, so small differences count,
         // but each is asked for only once (a video may not land on it exactly)
-        const off = Math.abs(el.currentTime - target);
-        if (!el.seeking && (off > 0.5 / P.fps || (off > 1e-3 && el._sought !== target))) {
-          el.currentTime = target; el._sought = target;
-          el.addEventListener('seeked', requestRender, { once: true });
+        // (0.5 ms in, as in an export: exactly on the edge of a frame, a video may show the one before)
+        const at = Math.min(target + 0.0005, Math.max(0, S.dur - 0.001)); const off = Math.abs(el.currentTime - at);
+        if (!el.seeking && (off > 0.5 / P.fps || (off > 1e-3 && el._sought !== at))) {
+          el._sought = at; el.addEventListener('seeked', requestRender, { once: true });
+          SRC.seekTo(el, at, requestRender); // drawn again when the new frame is really there
         }
       }
     }

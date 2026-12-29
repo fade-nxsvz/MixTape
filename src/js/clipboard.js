@@ -1,11 +1,12 @@
 // Copy / paste of whole layers, and "Paste attributes": copy chosen characteristics of one layer onto others.
-import { state, findClip, ctxTracks, walkClips, placeClip, addTrack, reIdClip, dropStrayParent, select, commit, selection, localNow, media as mediaById } from './state.js';
+import { state, findClip, ctxTracks, walkClips, placeClip, addTrack, reIdClips, dropStrayParent, select, commit, selection, localNow, media as mediaById } from './state.js';
 import { EFFECT_MAP } from './effects.js';
 import { evalProp, prop, scaleKeys, remapped } from './keyframes.js';
 import { el, icon, deepClone, toast, uid, clamp } from './util.js';
 
 // ---------- packing layers (shared with saved presets) ----------
 // A pack holds layers with their timing relative to the earliest one and their stacking (row 0 = top).
+const in3d = (c) => ((c.scene && c.scene.objects) || []).map((o) => o.geo).filter((g) => g && g.mediaId); // models and pictures in a 3D layer
 export function packClips(ids) {
   const tracks = ctxTracks();
   const rows = [];
@@ -18,7 +19,7 @@ export function packClips(ids) {
   const end = Math.max(...rows.flatMap((r) => r.clips.map((c) => c.start + c.duration)));
   const mediaIds = new Set();
   const out = rows.map((r, i) => ({ type: r.type, row: i, clips: r.clips.map((c) => { const k = deepClone(c); k.start -= start; return k; }) }));
-  out.forEach((r) => r.clips.forEach((c) => walkClips((x) => { if (x.mediaId) mediaIds.add(x.mediaId); }, [{ clips: [c] }])));
+  out.forEach((r) => walkClips((x) => { if (x.mediaId) mediaIds.add(x.mediaId); in3d(x).forEach((g) => mediaIds.add(g.mediaId)); }, [r]));
   return { rows: out, duration: end - start, media: [...mediaIds].map((id) => mediaById(id)).filter(Boolean).map((m) => deepClone(m)) };
 }
 
@@ -35,21 +36,17 @@ export function unpackClips(pack, start = localNow(), trackId) {
   const tracks = ctxTracks();
   const here = new Set(tracks.flatMap((t) => t.clips.map((c) => c.id)));
   const rows = deepClone(pack.rows);
-  const idMap = new Map();
-  rows.forEach((r) => r.clips.forEach((c) => { for (const [a, b] of reIdClip(c)) idMap.set(a, b); }));
+  const idMap = reIdClips(rows.flatMap((r) => r.clips)); const made = new Set(idMap.values());
   const all = [];
   rows.forEach((r) => r.clips.forEach((c) => {
     c.start += start;
-    walkClips((x) => { if (x.mediaId && mediaMap.has(x.mediaId)) x.mediaId = mediaMap.get(x.mediaId); }, [{ clips: [c] }]);
-    if (c.parent) {
-      if (idMap.has(c.parent)) c.parent = idMap.get(c.parent);
-      else if (!here.has(c.parent)) { delete c.parent; delete c.parentBase; }
+    walkClips((x) => { for (const o of [x, ...in3d(x)]) if (mediaMap.has(o.mediaId)) o.mediaId = mediaMap.get(o.mediaId); }, [{ clips: [c] }]);
+    if (c.parent && !made.has(c.parent)) {
+      if (!here.has(c.parent)) { delete c.parent; delete c.parentBase; }
       else dropStrayParent(c, tracks); // the parent stayed behind: keep the link only if it is there at the new time
     }
-    if (c.matte && c.matte.layer) {
-      if (idMap.has(c.matte.layer)) c.matte.layer = idMap.get(c.matte.layer);
-      else if (!here.has(c.matte.layer)) delete c.matte;
-    }
+    if (c.matte && c.matte.layer && !made.has(c.matte.layer) && !here.has(c.matte.layer)) delete c.matte;
+    if (c.trans && ![c.trans.a, c.trans.b].some((id) => made.has(id))) delete c.trans.on; // pasted without its clips: it is on no cut
     all.push(c);
   }));
   const visualRows = rows.filter((r) => r.type === 'visual');

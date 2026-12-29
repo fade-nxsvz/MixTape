@@ -159,6 +159,7 @@ export function planExportFootage(o) {
   const plan = [];
   const exportScale = o.short / Math.min(P.width, P.height);
   const own = new Set(); walkTimed((c) => { if (!c.srcOf) own.add(c.id); });
+  const run = new Map(); walkTimed((c) => { if (c.srcOf && c.run) { const r = run.get(c.srcOf) || [0, 0]; run.set(c.srcOf, [Math.max(r[0], c.run[0]), Math.max(r[1], c.run[1])]); } }); // footage past the trim that a transition plays
   walkTimed((c, info) => {
     if (own.has(c.srcOf)) return; // a transition's live copy uses its original's version
     if (c.kind !== 'video' || info.hidden || info.to <= info.from) return;
@@ -166,7 +167,7 @@ export function planExportFootage(o) {
     if (!m) return;
     const speed = slowestRate(c, 3 / (P.fps || 30)); // slowest stretch of 3 frames, not the instant a key stops on
     const src = m.fps || 30;
-    const [r0, r1] = srcRange(c);
+    const [u0, u1] = run.get(c.id) || [0, 0]; const sr = srcRange(c); const r0 = sr[0] - u0 * (c.speed || 1); const r1 = sr[1] + u1 * (c.speed || 1);
     const e = { c, m, from: Math.max(0, r0 - 0.2), to: Math.min(m.duration, r1 + 0.2), interp: null, enhance: null, notes: [], smooth: false };
     // enhancement
     if (o.enhance && o.enhance !== 'off') {

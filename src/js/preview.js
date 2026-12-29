@@ -13,6 +13,7 @@ import { activeMasks, maskShapeAt, pathEdgeAt } from './masks.js';
 import { activeCamera, cameraAt, layerPoint3D, projectPoint } from './cam3d.js';
 import { keyLabel } from './shortcuts.js';
 import { importPaths } from './media.js';
+import { renderTracks } from './transitions.js';
 
 // Save the frame under the playhead as a PNG at the project's full size (transparent where the background is
 // Transparent) into Documents\MixTape\Generated, and add it to Media. Returns the media item.
@@ -23,14 +24,7 @@ export async function saveFrame() {
   snapping = true;
   try {
     if (state.playing) { toggle(); await new Promise((r) => setTimeout(r, 150)); } // pause so videos settle on one frame
-    const w = P.width; const h = P.height;
-    const buf = new Uint8Array(w * h * 4);
-    renderer.render(P, state.time, w, h, { mediaOf: media, pixels: buf, alpha: true });
-    requestRender(); // put the preview back
-    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-    const g = cv.getContext('2d'); const img = g.createImageData(w, h);
-    for (let y = 0; y < h; y++) img.data.set(buf.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4); // GL rows are bottom-up
-    g.putImageData(img, 0, 0);
+    const cv = await renderTracks(P.tracks, state.time, P.width, P.height, { bg: P.bg }); // waits for the exact frame
     const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
     const file = await window.api.bgSave(`${P.name || 'Frame'} ${fmtTimecode(state.time, P.fps)}`, new Uint8Array(await blob.arrayBuffer()), 'frame');
     const [m] = await importPaths([file]);

@@ -2,6 +2,7 @@
 // Slot layers ({ slot: { from: 'A' | 'B', type: 'subject' | 'frame' } }) get the chosen clips: 'frame' slots play the clip
 // itself (live.js) unless still pictures are asked for, 'subject' slots always hold a cut-out picture.
 import { state, findClip, ctxTracks, commit, select, media, makeClip, newTrack, addTrack, walkClips, walkTimed, reIdClip, fits } from './state.js';
+import { linked, relink, showFirst } from './live.js';
 import { renderer, requestRender, pause } from './player.js';
 import { scaleKeys, srcTime } from './keyframes.js';
 import { deepClone, toast, uid } from './util.js';
@@ -17,16 +18,17 @@ export const listTransitions = async () => [...(await listPresets()).filter((p) 
 // ---------- pictures of a timeline ----------
 // Render `tracks` at time t to a canvas w x h, on transparency unless bg is given.
 export async function renderTracks(tracks, t, w, h, { bg = 'transparent', mediaOf = media } = {}) {
-  const P = state.project;
+  const P = state.project; const buf = new Uint8Array(w * h * 4);
   // Load what is on screen at t. A preview copy can become ready while this waits, and the renderer then takes a
   // new, unloaded element: go round again until every video is still the element that was seeked.
-  for (let pass = 0; pass < 3; pass++) {
+  const held = new Set();
+  try { for (let pass = 0; pass < 3; pass++) {
     const waits = []; const videos = [];
     walkTimed((c, { from, to, at: local }) => {
       const m = c.mediaId && mediaOf(c.mediaId);
-      if (!m || t < from || t >= to) return;
+      if (!m || m.missing || t < from || t >= to) return;
       if (c.kind === 'video') {
-        const v = SRC.mediaElFor(c, m); v.muted = true; if (!v.paused) v.pause();
+        const v = SRC.mediaElFor(c, m); v.muted = true; if (!held.has(v)) { held.add(v); SRC.holdEl(v, true); } if (!v.paused) v.pause();
         videos.push([c, m, v]);
         const S = SRC.sourceOf(c, m);
         const at = Math.max(0, Math.min(srcTime(c, local(t)) - S.offset + 0.0005, Math.max(0, S.dur - 0.002)));
@@ -36,8 +38,8 @@ export async function renderTracks(tracks, t, w, h, { bg = 'transparent', mediaO
     await Promise.all(waits);
     if (videos.every(([c, m, v]) => SRC.mediaElFor(c, m) === v)) break;
   }
-  const buf = new Uint8Array(w * h * 4);
   renderer.render({ ...P, tracks, bg }, t, w, h, { mediaOf, pixels: buf, alpha: true });
+  } finally { held.forEach((v) => SRC.holdEl(v, false)); }
   requestRender(); // put the preview back
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   const g = cv.getContext('2d'); const img = g.createImageData(w, h);
@@ -51,12 +53,12 @@ export async function renderTracks(tracks, t, w, h, { bg = 'transparent', mediaO
 export async function clipFrame(clip, lt, w = state.project.width, h = state.project.height) {
   const all = ctxTracks().flatMap((t) => t.clips);
   const bare = { ...deepClone(clip), animIn: { type: 'none', dur: 0.5 }, animOut: { type: 'none', dur: 0.5 }, fadeIn: 0, hidden: false };
-  delete bare.matte;
-  const chain = [bare];
-  for (let p = clip.parent; p;) { const par = all.find((c) => c.id === p); if (!par) break; chain.push({ ...deepClone(par), hidden: false }); p = par.parent; }
+  if (bare.matte && !all.some((c) => c.id === bare.matte.layer)) delete bare.matte; // a mask outside this group can't be drawn here
+  const chain = [bare, ...linked(clip, all).slice(1).map((c) => deepClone(c))];
   // fresh ids, so the render never borrows (and seeks) the preview's own video element
   const fresh = new Map(chain.map((c) => [c.id, uid('tfclip')]));
-  chain.forEach((c) => { c.id = fresh.get(c.id); if (c.parent) c.parent = fresh.get(c.parent); });
+  chain.forEach((c) => { c.id = fresh.get(c.id); relink(c, fresh); });
+  showFirst(chain);
   const tracks = chain.map((c, i) => ({ id: `tf${i}`, type: 'visual', clips: [c], hidden: false }));
   try { return await renderTracks(tracks, clip.start + lt, w, h); } finally { fresh.forEach((id) => SRC.releaseEl(id)); }
 }
@@ -167,7 +169,7 @@ export async function applyTransition(preset, { a, b, timing = 'insert', duratio
       p.v *= s; (p.k || []).forEach((q) => { q.v *= s; });
     }
     if (c.slot && live && c.slot.type === 'frame') {
-      Object.assign(c, { kind: 'group', fit: 1, in: 0, tracks: [], live: { of: ((c.slot.from === 'A' ? clipA : clipB) || anchor).clip.id } }); // commit fills it (live.js)
+      Object.assign(c, { kind: 'group', fit: 1, in: 0, tracks: [], live: { of: ((c.slot.from === 'A' ? clipA : clipB) || anchor).clip.id, ...(plan.shiftFrom !== null || preset.kind === 'intro' ? { run: true } : {}) } }); // commit fills it (live.js)
       delete c.mediaId;
     } else if (c.slot) {
       const got = made.get(`${c.slot.from}:${c.slot.type}`);
@@ -176,7 +178,7 @@ export async function applyTransition(preset, { a, b, timing = 'insert', duratio
   }, rows);
 
   const inner = rows.map((r) => ({ ...newTrack(r.type), clips: r.clips }));
-  const group = makeClip('group', { name: preset.name, start: plan.start, duration: dur, extra: { tracks: inner, trans: { id: preset.id, kind: preset.kind } } });
+  const group = makeClip('group', { name: preset.name, start: plan.start, duration: dur, extra: { tracks: inner, trans: { id: preset.id, kind: preset.kind, ...(preset.kind !== 'intro' ? { a: clipA.clip.id } : {}), ...(preset.kind !== 'outro' ? { b: clipB.clip.id } : {}) } } });
   reIdClip(group);
 
   if (plan.shiftFrom !== null) {

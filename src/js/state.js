@@ -2,7 +2,8 @@
 import { uid, debounce, deepClone } from './util.js';
 import { prop, shiftKeys, forEachProp } from './keyframes.js';
 import { upgradeParentLinks } from './links.js';
-import { syncLive } from './live.js';
+import { syncLive, relink } from './live.js';
+import { followCut } from './transplan.js';
 
 export const state = {
   project: null,
@@ -96,9 +97,9 @@ export function walkTimed(fn, tracks = state.project && state.project.tracks, of
   for (const tr of tracks) for (const c of tr.clips) {
     const h = hidden || (tr.type === 'visual' && tr.hidden) || !!c.hidden;
     const m = muted || !!tr.muted;
-    const start = off + c.start; const end = start + c.duration;
-    const never = start > hi || end <= lo;
-    const from = Math.max(win[0], start <= lo && !never ? -Infinity : start); const to = never ? from : Math.min(win[1], end > hi ? Infinity : end);
+    const start = off + c.start; const [r0, r1] = c.run || [0, 0]; const first = start - r0; const end = start + c.duration + r1; // run: live.js
+    const never = first > hi || end <= lo;
+    const from = Math.max(win[0], first <= lo && !never ? -Infinity : first); const to = never ? from : Math.min(win[1], end > hi ? Infinity : end);
     fn(c, { track: tr, start, from, to, hidden: h, muted: m, held, at: (t) => into(t, lo, hi) - start });
     if (c.kind === 'group' && c.tracks) walkTimed(fn, c.tracks, start, [from, to], h, m || !!c.muted, c.hold ? [into(lo, start + c.hold[0], start + c.hold[1]), into(hi, start + c.hold[0], start + c.hold[1])] : held);
   }
@@ -229,10 +230,28 @@ function pruneList(tracks, root) {
   if (!root && !out.length) out = [newTrack('visual', true)];
   return out;
 }
+// Transitions go along when the cut they are on has moved (transplan.js), on another track if there is no room on theirs.
+function followCuts(tracks) {
+  const clips = tracks.flatMap((t) => t.clips); const moved = [];
+  for (const t of tracks) for (const c of t.clips) {
+    if (c.trans && !t.locked && followCut(c, clips)) moved.push(c);
+    if (c.kind === 'group' && !c.live && c.tracks) followCuts(c.tracks);
+  }
+  for (const g of moved) {
+    const ti = tracks.findIndex((t) => t.clips.includes(g)); let t = tracks[ti];
+    if (!fits(t, g.start, g.duration, g.id)) {
+      t.clips.splice(t.clips.indexOf(g), 1);
+      t = tracks.slice(0, ti).reverse().find((x) => x.type === 'visual' && !x.locked && fits(x, g.start, g.duration)) || addTrack('visual', ti, tracks);
+      t.clips.push(g);
+    }
+    t.clips.sort((x, y) => x.start - y.start);
+  }
+}
 export function pruneTracks() {
   const p = state.project;
+  followCuts(p.tracks);
   p.tracks = pruneList(p.tracks, true);
-  syncLive(p.tracks, p.fps || 30);
+  syncLive(p.tracks, p.fps || 30, media);
   pruneGenerated(p);
 }
 // Pictures a transition or aura made for itself (frames, cut-outs) leave with the last layer that uses them.
@@ -244,24 +263,17 @@ function pruneGenerated(p) {
   p.media = p.media.filter((m) => !isGenerated(m) || used.has(m.id));
 }
 
-// New ids for a clip, its effects and (for groups) every clip inside; parent links inside a group follow the new ids.
-export function reIdClip(clip) {
+// New ids for clips, their effects and (for groups) every clip inside; links between any of them follow the new ids.
+export const reIdClip = (clip) => reIdClips([clip]);
+export function reIdClips(clips) {
   const map = new Map();
   const visit = (c) => {
     const nid = uid('clip'); map.set(c.id, nid); c.id = nid;
     (c.effects || []).forEach((fx) => { fx.id = uid('fx'); });
     if (c.kind === 'group') for (const t of c.tracks || []) { t.id = uid('trk'); t.clips.forEach(visit); }
   };
-  visit(clip);
-  const fix = (c) => {
-    if (c.parent && map.has(c.parent)) c.parent = map.get(c.parent);
-    if (c.live && map.has(c.live.of)) c.live.of = map.get(c.live.of);
-    if (map.has(c.srcOf)) c.srcOf = map.get(c.srcOf);
-    if (c.matte && c.matte.layer && map.has(c.matte.layer)) c.matte.layer = map.get(c.matte.layer);
-    (c.effects || []).forEach((fx) => { if (fx.params) for (const v of Object.values(fx.params)) if (v && typeof v.v === 'string' && map.has(v.v)) v.v = map.get(v.v); });
-    if (c.kind === 'group') for (const t of c.tracks || []) t.clips.forEach(fix);
-  };
-  fix(clip);
+  clips.forEach(visit);
+  clips.forEach((c) => relink(c, map));
   return map;
 }
 
@@ -308,8 +320,13 @@ export function splitClip(id, t) {
   c.animOut = { type: 'none', dur: c.animOut.dur };
   c.fadeOut = 0;
   f.track.clips.splice(f.ci + 1, 0, right);
-  walkClips((x) => { if (x.live && x.live.of === c.id && x.slot && x.slot.from === 'A') x.live.of = right.id; }); // the piece that now ends at the transition
+  handOver(c.id, right.id, 'A'); // the piece that now ends at the transition
   return right;
+}
+
+// Transitions that show layer `id` as side `from` show layer `to` instead.
+export function handOver(id, to, from) {
+  walkClips((x) => { if (x.live && x.live.of === id && x.slot && x.slot.from === from) x.live.of = to; const k = from.toLowerCase(); if (x.trans && x.trans[k] === id) x.trans[k] = to; });
 }
 
 // A copied layer keeps its parent link only while that parent is on screen at some point of the copy's time.
@@ -323,15 +340,14 @@ export function dropStrayParent(c, tracks) {
 }
 
 // by: how much later the copy starts (default: right after the original)
-export function duplicateClip(id, by) {
-  const f = findClip(id);
-  if (!f) return null;
-  const copy = deepClone(f.clip);
-  reIdClip(copy);
-  copy.start = f.clip.start + (by ?? f.clip.duration);
-  dropStrayParent(copy, f.tracks);
-  placeClip(copy, f.track.id, f.tracks);
-  return copy;
+export const duplicateClip = (id, by) => duplicateClips([id], by)[0] || null;
+export function duplicateClips(list, by) {
+  const from = list.map((id) => findClip(id)).filter(Boolean); const copies = from.map((f) => deepClone(f.clip));
+  reIdClips(copies);
+  copies.forEach((c, i) => { c.start = from[i].clip.start + (by ?? from[i].clip.duration); });
+  copies.forEach((c, i) => { if (!copies.some((x) => x.id === c.parent)) dropStrayParent(c, from[i].tracks); });
+  copies.forEach((c, i) => placeClip(c, from[i].track.id, from[i].tracks));
+  return copies;
 }
 
 // ---------- history ----------

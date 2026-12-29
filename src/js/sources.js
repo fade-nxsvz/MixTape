@@ -79,15 +79,30 @@ export function releaseEl(id) { dropEl(id); }
 export function gcEls(validIds) { for (const id of [...els.keys()]) if (!validIds.has(id)) dropEl(id); }
 export function eachEl(fn) { for (const [id, r] of els) fn(id, r.el); }
 
-// Seek and wait until the frame at `t` is decoded.
+// While pictures are taken of a video, the preview loop (player.js) leaves it alone: it would move it back to the playhead.
+export function holdEl(el, on) { el._held = (el._held || 0) + (on ? 1 : -1); }
+// On a busy PC `seeked` can come before the new frame can be drawn, and the one before it shows (el._late). The browser says
+// when the frame is there, but not while the window is covered or minimised: after one miss, stop waiting until it does again.
+let silent = false;
+export function seekTo(el, t, there = () => {}) {
+  el._late = !!el.requestVideoFrameCallback;
+  el.currentTime = t;
+  if (el._late) el.requestVideoFrameCallback(() => { silent = false; el._late = false; there(); });
+}
+// Seek and wait until the frame at `t` can be drawn.
 export function seekExact(el, t, timeout = 8000) {
   return new Promise((resolve) => {
-    if (el.readyState >= 2 && Math.abs(el.currentTime - t) < 1e-4 && !el.seeking) { resolve(); return; }
-    let done = false;
-    const fin = () => { if (done) return; done = true; el.removeEventListener('seeked', fin); clearTimeout(timer); resolve(); };
+    if (el.readyState >= 2 && Math.abs(el.currentTime - t) < 1e-4 && !el.seeking && (!el._late || silent)) { resolve(); return; }
+    let sought = false; let done = false; let grace = 0;
+    const fin = () => { if (done) return; done = true; el.removeEventListener('seeked', onSeeked); clearTimeout(timer); clearTimeout(grace); resolve(); };
+    const onSeeked = () => {
+      if (el.seeking) return; // that event was for an earlier seek
+      sought = true;
+      if (!el._late || silent) fin(); else if (!grace) grace = setTimeout(() => { silent = true; fin(); }, 250);
+    };
     const timer = setTimeout(fin, timeout);
-    el.addEventListener('seeked', fin);
-    el.currentTime = t;
+    el.addEventListener('seeked', onSeeked);
+    seekTo(el, t, () => { if (sought) fin(); });
   });
 }
 export function whenReady(el, timeout = 10000) {

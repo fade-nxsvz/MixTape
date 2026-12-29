@@ -1600,6 +1600,94 @@ async function graphTests({ log }) {
 }
 
 // The fixes of 0.11.1: exported sound, safe files, honest saving, locks, filters and packs
+// 0.12: transitions keep masks, belong to their own clips, follow their cut and play on, and pictures show the right frame.
+async function liveTests({ log, join }) {
+  const S = await import('./state.js'); const T = await import('./transitions.js'); const TL = await import('./timeline.js'); const CB = await import('./clipboard.js'); const { offCut } = await import('./transplan.js'); const stash = S.stashProject();
+  const step = async (name, fn) => { try { const [ok, info] = await fn(); log(name, ok, info || {}); } catch (e) { log(name, false, { error: String(e.stack || e).slice(0, 500) }); } };
+  const [mv] = await importPaths([join('test.mp4')]); const W = 480; const H = 270;
+  const near = (a, b) => Math.abs(a - b) < 1e-3;
+  const fresh = (inA = 0, inB = 2.5) => {
+    loadProjectData(newProject({ name: 'Live12', aspect: '16:9', fps: 30, bg: '#000000' }), join('live12.mixtape')); state.project.media.push(JSON.parse(JSON.stringify(mv)));
+    const a = addMediaClip(mv, 0); a.in = inA; a.duration = 1.5; const b = addMediaClip(mv, 1.5); b.in = inB; b.duration = 1.5; commit(); return [a, b];
+  };
+  const slot = (from, start, duration) => ({ type: 'visual', clips: [S.makeClip('image', { name: from, start, duration, extra: { slot: { from, type: 'frame' } } })] });
+  const cut = { id: 'live12', name: 'Live 12', type: 'transition', kind: 'cut', duration: 1, project: { width: 1920, height: 1080, fps: 30 }, pack: { media: [], rows: [slot('A', 0, 0.4), slot('B', 0.4, 0.6)] } };
+  const intro = { ...cut, kind: 'intro', duration: 0.6, pack: { media: [], rows: [slot('B', 0, 0.6)] } };
+  const apply = (p, a, b, timing = 'cover') => T.applyTransition(p, { a: a && a.id, b: b && b.id, timing, duration: p.duration, live: true });
+  const C = (x) => (findClip(x.id) || {}).clip; const clips = () => state.project.tracks.flatMap((t) => t.clips); const off = (g) => offCut(C(g), clips());
+  const data = (cv) => cv.getContext('2d').getImageData(0, 0, W, H).data; const pic = async (t) => data(await T.renderTracks(state.project.tracks, t, W, H, { bg: '#000000' }));
+  const diff = (p, q) => { let s = 0; for (let i = 0; i < p.length; i++) s += Math.abs(p[i] - q[i]); return s / p.length; };
+  try {
+    await step('a live transition keeps the layer mask of its clips, also of a video, and so do still pictures', async () => {
+      const [a, b] = fresh(); const out = {};
+      for (const [name, kind] of [['shape', 'shape'], ['video', 'video']]) {
+        const mk = (at) => { const c = kind === 'video' ? addMediaClip(mv, at) : S.makeClip('solid', { name: 'mask', start: at, duration: 1.5, extra: { color: '#ffffff' } }); if (kind !== 'video') S.placeClip(c); c.start = at; c.duration = 1.5; c.transform.scale.v = 40; return c; };
+        const ma = mk(0); const mb = mk(1.5); a.matte = { layer: ma.id, mode: 'alpha', hide: true }; b.matte = { layer: mb.id, mode: 'alpha', hide: true }; commit();
+        const times = [1.2, 1.4, 1.6, 1.9]; const plain = []; for (const t of times) plain.push(await pic(t)); let lit = 0; for (let i = 0; i < plain[0].length; i += 4) if (plain[0][i] + plain[0][i + 1] + plain[0][i + 2] > 30) lit++;
+        const g = await apply(cut, a, b); const errs = []; for (let i = 0; i < times.length; i++) errs.push(+diff(await pic(times[i]), plain[i]).toFixed(3));
+        const still = await T.clipFrame(C(a), 0.5, W, H); const sd = data(still); let clear = 0; for (let i = 3; i < sd.length; i += 4) if (sd[i] < 10) clear++;
+        out[name] = { errs, lit: +(lit / (W * H)).toFixed(2), clear: +(clear / (W * H)).toFixed(2) }; S.removeClip(g.id); S.removeClip(ma.id); S.removeClip(mb.id); delete a.matte; delete b.matte; commit();
+      }
+      { // one video masks both clips, and moves on while the slot of A stands still
+        const one = addMediaClip(mv, 0); one.duration = 3; one.transform.scale.v = 40; one.in = 0.5; for (const c of [a, b]) c.matte = { layer: one.id, mode: 'luma', hide: true }; commit();
+        const both = { ...cut, pack: { media: [], rows: [slot('B', 0.4, 0.6), slot('A', 0, 1)] } }; both.pack.rows[1].clips[0].transform.x.v = -400; both.pack.rows[0].clips[0].transform.x.v = 500; const g = await apply(both, a, b); const T0 = C(g).start; const at = T0 + 0.9;
+        const sa = C(g).tracks.flatMap((x) => x.clips).find((c) => c.slot.from === 'A'); const whole = await pic(at); const mk = []; S.walkTimed((c, info) => { if (c.id.endsWith(one.id) && c.id !== one.id && info.from <= at && info.to > at) mk.push([+(c.in + info.at(at)).toFixed(2), +SRC.mediaElFor(c, media(mv.id)).currentTime.toFixed(2)]); });
+        out.shared = mk; out.sharedOk = mk.length === 2 && Math.abs(mk[0][0] - mk[1][0]) > 0.2 && mk.every(([x, y]) => Math.abs(x - y) < 0.02) && !!whole && !!sa; S.removeClip(g.id); S.removeClip(one.id); delete a.matte; delete b.matte; commit(); }
+      // exported while the slot stands still, before its clip and the mask begin: the mask's own video is loaded there too
+      const m = addMediaClip(mv, 1.5); m.in = 1; m.duration = 1.5; m.transform.scale.v = 40; b.matte = { layer: m.id, mode: 'luma', hide: true }; commit(); const gi = await apply(intro, null, b, 'insert'); const t = C(gi).start + 0.2; const want = await pic(t);
+      const x = await exportVideo({ output: join('live-mask.mp4'), short: 270, fps: 30, format: 'mp4', codec: 'h264', encoder: 'libx264', mbps: 8, audio: false, from: t, to: t + 0.2 }); const [mx] = x.ok ? await importPaths([join('live-mask.mp4')]) : []; let exported = 99;
+      if (mx) { loadProjectData(newProject({ name: 'X', aspect: '16:9', fps: 30, bg: '#000000' }), join('x.mixtape')); state.project.media.push(mx); addMediaClip(mx, 0); commit(); exported = diff(await pic(0), want); }
+      let lum = 0; for (let i = 0; i < want.length; i += 4) lum += want[i] + want[i + 1] + want[i + 2]; out.exported = [+exported.toFixed(2), +(lum / (W * H * 3)).toFixed(1)];
+      return [out.sharedOk && [out.shape, out.video].every((o) => Math.max(...o.errs) < 1 && o.lit < 0.3 && o.clear > 0.7) && exported < 3 && out.exported[1] > 5, out];
+    });
+    await step('copies of layers keep their links among themselves: transition, mask, helper layer, 3D model', async () => {
+      const [a, b] = fresh(); const m = S.makeClip('solid', { name: 'mask', start: 0, duration: 3, extra: { color: '#ffffff' } }); S.placeClip(m); b.matte = { layer: m.id, mode: 'alpha', hide: true }; const h = newEffect('parenting_helper'); h.params.target.v = m.id; a.effects.push(h); commit();
+      const g = await apply(cut, a, b); const all = [a, b, m, g]; const pick = () => { select(null); all.forEach((c) => select(c.id, true)); };
+      const check = (ids) => { const cs = ids.map((id) => findClip(id).clip); const by = (o) => cs.find((c) => c.name === o.name && near(c.start - cs.find((x) => x.name === 'mask').start, o.start - m.start) && c.kind === o.kind); const [a2, b2, m2, g2] = [by(a), by(b), by(m), by(C(g))]; const s = (f) => g2.tracks.flatMap((t) => t.clips).find((c) => c.slot.from === f).live.of;
+        return { transition: s('A') === a2.id && s('B') === b2.id && g2.trans.a === a2.id && g2.trans.b === b2.id, mask: b2.matte.layer === m2.id, helper: a2.effects.find((x) => x.type === 'parenting_helper').params.target.v === m2.id, place: near(g2.start - a2.start, C(g).start - a.start), old: b.matte.layer === m.id && ![a2, b2, m2, g2].some((c) => all.some((o) => o.id === c.id)) }; };
+      pick(); TL.duplicateSelected(); const dup = check(S.selection()); pick(); CB.copySelection(); seek(8); const paste = check(CB.pasteClips().map((c) => c.id));
+      const model = S.makeClip('solid', { name: '3D', start: 20, duration: 1 }); model.scene = { objects: [{ geo: { mediaId: mv.id } }] }; S.placeClip(model); const kept = CB.packClips([model.id]).media.map((x) => x.id).join() === mv.id;
+      return [[...Object.values(dup), ...Object.values(paste), kept].every(Boolean), { dup, paste, kept }];
+    });
+    await step('a transition follows its cut, keeps the place it was given by hand, and says when its clips no longer meet', async () => {
+      const [a, b] = fresh(); const g = await apply(cut, a, b); const s0 = C(g).start; const r = {}; const at = () => C(g).start - s0;
+      a.duration = 1.2; b.start = 1.2; commit(); r.roll = near(at(), -0.3) && !off(g); S.undo(); r.undo = near(at(), 0);
+      const A = () => C(a); const B = () => C(b);
+      A().start = 0.5; B().start = 2; commit(); r.both = near(at(), 0.5); S.undo();
+      A().start = 0.5; B().start = 2; C(g).start += 0.5; commit(); r.allThree = near(at(), 0.5); S.undo();
+      A().duration = 1; commit(); r.gap = near(at(), 0) && off(g); select(g.id); await sleep(400); r.button = [...document.querySelectorAll('button')].some((x) => x.textContent.trim() === 'Remove transition'); r.mark = !!document.querySelector(`.clip.offcut[data-clip="${g.id}"]`);
+      B().start = 1; commit(); r.rejoined = near(at(), -0.5) && !off(g); S.undo(); S.undo(); r.back = !off(g);
+      C(g).start += 0.1; commit(); r.byHand = near(at(), 0.1); A().duration = 1.2; B().start = 1.2; commit(); r.handKept = near(at(), -0.2); S.undo(); S.undo();
+      for (let i = 0; i < 3; i++) { A().duration -= 1 / 30; commit(); } r.creep = off(g); for (let i = 0; i < 3; i++) S.undo();
+      S.removeClip(b.id); commit(); r.gone = off(g) && !!C(g); S.undo();
+      select(a.id); seek(1.2); TL.splitSelected(); select(a.id); const right = clips().find((c) => c.kind === 'video' && near(c.start, 1.2)); r.splitTo = C(g).trans.a === right.id; S.undo();
+      const lone = S.duplicateClip(g.id, 5); commit(); const l0 = lone.start; A().duration = 1.2; B().start = 1.2; commit(); r.lone = near(C(lone).start, l0) && near(at(), -0.3); S.undo(); S.undo();
+      { const p = CB.packClips([g.id]); p.rows[0].clips[0].trans.a = 'x'; p.rows[0].clips[0].trans.b = 'y'; const [c] = CB.unpackClips(p, 12); commit(); r.pasted = !off(c); S.undo(); }
+      // saved by 0.11: no ids, no remembered place
+      const P = JSON.parse(JSON.stringify(state.project)); P.tracks.flatMap((t) => t.clips).filter((c) => c.trans).forEach((c) => { c.trans = { id: 'x', kind: 'cut' }; }); loadProjectData(P, join('live12.mixtape')); A().duration = 1.2; B().start = 1.2; commit(); r.old = near(at(), -0.3);
+      const ins = fresh(0, 2.5); const gi = await apply(cut, ins[0], ins[1], 'insert'); const i0 = C(gi).start; r.insert = !off(gi); C(ins[0]).start += 1; C(ins[1]).start += 1; commit(); r.insertMoves = near(C(gi).start - i0, 1) && !off(gi); C(ins[1]).start += 1; commit(); r.insertGap = off(gi); S.undo();
+      for (const d of [0.7, 0.04]) { const st = C(gi).start; C(gi).duration += d; C(ins[1]).start += d; commit(); r[`stretch${d}`] = near(C(gi).start, st) && !off(gi); }
+      return [Object.values(r).every(Boolean), r];
+    });
+    await step('an inserted transition and an intro play the footage beyond the trim, and stand still where there is none', async () => {
+      const r = {}; const [a, b] = fresh(0, 2.5); const g = await apply(cut, a, b, 'insert'); const s = C(g).start; const like = async (t, clip, src) => { const c = C(clip); const d = await T.clipFrame({ ...c, in: src }, 0, W, H); const x = document.createElement('canvas'); x.width = W; x.height = H; const q = x.getContext('2d'); q.fillStyle = '#000'; q.fillRect(0, 0, W, H); q.drawImage(d, 0, 0); return +diff(await pic(t), data(x)).toFixed(2); };
+      r.a = [await like(s + 0.1, a, 1.6), await like(s + 0.3, a, 1.8)]; r.b = [await like(s + 0.5, b, 2.0), await like(s + 0.9, b, 2.4)]; r.after = await like(s + 1.1, b, 2.6); r.moves = +diff(await pic(s + 0.5), await pic(s + 0.9)).toFixed(2);
+      const { planExportFootage } = await import('./aitools.js'); const e = planExportFootage({ short: 360, fps: 120, interp: 'blend', enhance: 'off' }).filter((x) => x.c.id === b.id)[0]; r.plan = [e.from, e.to];
+      const f = fresh(0, 0); const gi = await apply(intro, null, f[0], 'insert'); r.still = +diff(await pic(C(gi).start + 0.1), await pic(C(gi).start + 0.5)).toFixed(3);
+      const c = fresh(0, 2.5); const gc = await apply(cut, c[0], c[1]); r.cover = C(gc).tracks.every((t) => t.clips.every((x) => !x.live.run && x.tracks.every((y) => !y.clips[0].run)));
+      return [Math.max(...r.a, ...r.b, r.after) < 1 && r.moves > 1 && r.plan[0] < 2 && r.still < 0.01 && r.cover, r];
+    });
+    await step('pictures show the frame that was asked for while the preview is running, and Save frame waits for it', async () => {
+      const r = { bad: 0, n: 0 }; let [a, b] = fresh(); const times = [1.12, 1.3, 1.45, 1.52]; const truth = {};
+      const settled = async () => { for (const t of times) { seek(t); await sleep(600); truth[t] = await pic(t); } }; await settled(); r.apart = +Math.min(diff(truth[1.12], truth[1.3]), diff(truth[1.3], truth[1.45])).toFixed(1);
+      for (let i = 0; i < 12; i++) { [a, b] = fresh(); if (i % 3) await sleep(i * 6); for (const t of times) { r.n++; if (diff(await pic(t), truth[t]) > 1) r.bad++; } }
+      const v = SRC.mediaElFor(a, media(mv.id)); await SRC.whenReady(v); SRC.holdEl(v, true); await SRC.seekExact(v, 0.2); let early = true; const p = SRC.seekExact(v, 1.2).then(() => { early = v.seeking; }); v.dispatchEvent(new Event('seeked')); await p; await sleep(300); r.early = early; r.held = near(v.currentTime, 1.2); SRC.holdEl(v, false); await sleep(400); r.released = v.currentTime < 0.1;
+      const { saveFrame } = await import('./preview.js'); seek(1.3); const m = await saveFrame(); await SRC.imageReady(m); const x = document.createElement('canvas'); x.width = W; x.height = H; x.getContext('2d').drawImage(SRC.imageFor(m), 0, 0, W, H); const got = data(x); const v2 = SRC.mediaElFor(a, media(mv.id)); r.late = 0; for (let i = 0; i < 24; i++) { const t = times[i % 3]; const seen = new Promise((q) => v2.addEventListener('seeked', q, { once: true })); seek(t); await Promise.race([seen, sleep(1500)]); if (diff(await pic(t), truth[t]) > 1) r.late++; } r.saved = times.map((t) => +diff(got, truth[t]).toFixed(1));
+      return [!r.bad && !r.late && r.apart > 2 && !r.early && r.held && r.released && Math.min(...r.saved) === r.saved[1], r];
+    });
+  } finally { S.restoreStash(stash); }
+}
+
 async function hotfixTests({ log, join }) {
   const S = await import('./state.js'); const X = await import('./exporter.js'); const TL = await import('./timeline.js'); const stash = S.stashProject();
   const step = async (name, fn) => { try { const [ok, info] = await fn(); log(name, ok, info || {}); } catch (e) { log(name, false, { error: String(e.stack || e).slice(0, 500) }); } };
@@ -2845,6 +2933,10 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
       await reviewTests({ log, join });
       throw new Error('only=review: stopping after the review checks');
     }
+    if (opts.only === 'live') {
+      await liveTests({ log, join });
+      throw new Error('only=live: stopping after the live transition checks');
+    }
     if (opts.only === 'hotfix') {
       await hotfixTests({ log, join });
       throw new Error('only=hotfix: stopping after the 0.11.1 checks');
@@ -3066,6 +3158,7 @@ export async function runSelfTest(dir, openEditor, opts = {}) {
     await lookTests({ log, join });
     await graphTests({ log });
     await hotfixTests({ log, join });
+    await liveTests({ log, join });
     await reviewTests({ log, join });
     await transitionTests({ log, join });
     await v9Tests({ log, join, saveCanvas });

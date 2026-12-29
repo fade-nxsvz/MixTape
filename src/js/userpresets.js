@@ -1,5 +1,6 @@
 // Saved layer presets: build a layer (or several) once, save it, then drag it onto any project with every setting intact.
 import { state, emit, select, commit, selection, findClip, localNow, makeClip, walkClips } from './state.js';
+import { relink } from './live.js';
 import { packClips, unpackClips } from './clipboard.js';
 import { renderer } from './player.js';
 import { el, icon, toast, uid, mediaUrl } from './util.js';
@@ -95,7 +96,8 @@ async function layerThumb(pack, dims) {
     const idMap = new Map();
     const tr0 = rows.map((r) => ({ clips: r.clips }));
     walkClips((c) => { const n = uid('pthumb'); idMap.set(c.id, n); c.id = n; }, tr0);
-    walkClips((c) => { if (c.parent && idMap.has(c.parent)) c.parent = idMap.get(c.parent); if (c.matte && idMap.has(c.matte.layer)) c.matte.layer = idMap.get(c.matte.layer); }, tr0);
+    tr0.forEach((t) => t.clips.forEach((c) => relink(c, idMap)));
+    walkClips((c) => { if (c.srcOf && !tr0.some((t) => t.clips.some((x) => x.id === c.srcOf))) delete c.srcOf; }, tr0); // never the project's own video
     // center the layers in the picture: shift every top-level layer by the average position, drop links to layers outside
     const top = rows.flatMap((r) => r.clips).filter((c) => c.transform);
     const ids = new Set(top.map((c) => c.id));
